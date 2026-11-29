@@ -787,8 +787,15 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		ir.flags._name = ref
 		ir.insert(ignore_permissions=True)
 
-		with self.assertRaises(frappe.ValidationError):
+		logs_before = frappe.db.count("Error Log", {"method": "RadiusDesk mark IR confirmed"})
+		with self.assertRaises(frappe.ValidationError) as ctx:
 			vs._confirm_voucher_payment(ref, check_permission=False)
+		# One clear message, not logged as a failure or wrapped a second time.
+		self.assertIn("No Pesepay payment found", str(ctx.exception))
+		self.assertNotIn("could not be confirmed", str(ctx.exception))
+		self.assertEqual(
+			frappe.db.count("Error Log", {"method": "RadiusDesk mark IR confirmed"}), logs_before
+		)
 		self.assertNotEqual(frappe.db.get_value("Integration Request", ref, "status"), "Completed")
 		self.assertEqual(frappe.db.get_value("Voucher Sale", sale.name, "status"), "Payment Pending")
 
