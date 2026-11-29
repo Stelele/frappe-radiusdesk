@@ -145,6 +145,10 @@ doctype_js = {}
 
 # Auto-create a RadiusDesk voucher when an invoice containing a Voucher Plan
 # item is submitted (POS or Sales). Replaces the old POS "Buy Voucher" button.
+# Web voucher checkout pays against a Voucher Sale; pesepay's guest checkout
+# endpoint only accepts reference doctypes registered through this hook.
+pesepay_reference_doctypes = ["Voucher Sale"]
+
 doc_events = {
 	"POS Invoice": {
 		"on_submit": "radius_desk.radius_desk.utils.voucher_automation.create_vouchers_for_invoice"

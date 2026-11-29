@@ -657,6 +657,11 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		sale = frappe.get_doc("Voucher Sale", {"phone_number": "0778889900"})
 		self.assertEqual(sale.status, "Payment Failed")
 
+	def test_voucher_sale_registered_as_pesepay_reference(self):
+		# pesepay's guest checkout rejects unregistered reference doctypes, so
+		# without this hook every web checkout fails at payment initiation.
+		self.assertIn("Voucher Sale", frappe.get_hooks("pesepay_reference_doctypes"))
+
 	def test_create_web_checkout_requires_phone_digits_before_rate_limit(self):
 		for phone in ("", None, "+-- ()"):
 			with patch(
