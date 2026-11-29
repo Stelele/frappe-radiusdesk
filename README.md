@@ -25,7 +25,7 @@ A Frappe app that integrates with RadiusDesk (cake4) API to automate voucher gen
 | Non-PesaPay cash fulfillment | `confirm_voucher_sale` method for cash/other payments collected at till |
 | Voucher price resolution | `get_voucher_price` reads from the configured selling price list, falls back to plan price |
 | Hotspot URL validation | `validate_hotspot_url` in `hotspot_embed.py` enforces private-IP allowlist + exact-pin matching |
-| Rate limiting | `ensure_rate_limit` in `hotspot_embed.py` caps per-phone and per-IP checkout attempts |
+| Rate limiting | `ensure_rate_limit` in `hotspot_embed.py` caps checkout attempts: 5 per phone per 10 min, 60 per IP per hour. On Frappe Cloud a 429 shows the proxy's "Daily Usage Limit Reached" page; the checkout page detects the status and tells the customer to wait |
 | System user & permissions | `ensure_system_user` creates app-owned role/user with minimal `Custom DocPerm` records |
 | Fulfillment retry & idempotency | `retry_fulfillment_failed_sales` scheduler; `find_voucher_by_extra_value` duplicate guard; `fulfill_voucher_sale` resume logic |
 | POS receipt voucher summary | `pos_voucher_summary.js` polls `get_voucher_codes_for_invoice` and shows codes/spinner |

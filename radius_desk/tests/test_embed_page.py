@@ -135,6 +135,13 @@ class TestEmbedPageRendering(IntegrationTestCase):
 		# the colocated checkout JS must load in embed mode (frappe.ready guard)
 		self.assertIn("plan-list", html)
 
+	def test_checkout_js_explains_rate_limit(self):
+		# Frappe Cloud swaps the 429 body for its own HTML page, so the page
+		# must branch on the status code to tell the customer to wait.
+		html = self._get("/voucher-checkout/")
+		self.assertIn("xhr.status === 429", html)
+		self.assertIn("Too many payment attempts for this number", html)
+
 	def test_normal_page_still_has_chrome(self):
 		html = self._get("/voucher-checkout/")
 		# The colocated index.js *reads* window.RD_EMBED, so the bare string

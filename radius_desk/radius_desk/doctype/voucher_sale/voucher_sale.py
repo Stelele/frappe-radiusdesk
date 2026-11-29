@@ -88,6 +88,11 @@ def _get_settings() -> frappe._dict:
 	return settings
 
 
+# Per-phone web checkout cap: 5 payment prompts per 10-minute fixed window.
+WEB_CHECKOUT_PHONE_LIMIT = 5
+WEB_CHECKOUT_PHONE_WINDOW_SECONDS = 600
+
+
 def _client_ip() -> str:
 	"""Best-effort client IP for the coarse per-IP abuse limit. Takes the first
 	X-Forwarded-For entry, which is only trustworthy when the immediate peer is
@@ -542,8 +547,14 @@ def create_web_checkout(plan, phone_number, payment_method):
 	for the public page to poll with."""
 	# Abuse controls: the guest API pushes real USSD/app payment prompts to a
 	# phone number — cap per phone (anti-bomb) and per IP (bulk abuse; note
-	# hotspot clients share the cafe NAT so this stays generous).
-	ensure_rate_limit(f"web-checkout:phone:{re.sub(r'[^0-9]', '', phone_number or '')}", 3, 3600)
+	# hotspot clients share the cafe NAT so this stays generous). Every attempt
+	# counts, including declined/timed-out prompts, so the phone window is kept
+	# short: a customer who fumbles their PIN waits minutes, not an hour.
+	ensure_rate_limit(
+		f"web-checkout:phone:{re.sub(r'[^0-9]', '', phone_number or '')}",
+		WEB_CHECKOUT_PHONE_LIMIT,
+		WEB_CHECKOUT_PHONE_WINDOW_SECONDS,
+	)
 	ensure_rate_limit(f"web-checkout:ip:{_client_ip()}", 60, 3600)
 	plan_doc = frappe.get_doc("Voucher Plan", plan)
 	if not plan_doc.enabled:

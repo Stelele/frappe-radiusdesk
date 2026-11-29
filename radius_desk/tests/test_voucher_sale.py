@@ -643,9 +643,17 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 				"reference_number": "REF-RL",
 			}
 			phone = f"0771{suffix}"
-			for _ in range(3):
-				vs.create_web_checkout(self.plan.name, phone, "EcoCash")
-			with self.assertRaises(frappe.exceptions.TooManyRequestsError):
+			with patch("radius_desk.radius_desk.utils.hotspot_embed.time") as clock:
+				clock.time.return_value = 1_000_000_000
+				for _ in range(5):
+					vs.create_web_checkout(self.plan.name, phone, "EcoCash")
+				with self.assertRaises(frappe.exceptions.TooManyRequestsError):
+					vs.create_web_checkout(self.plan.name, phone, "EcoCash")
+				# a different phone is unaffected
+				vs.create_web_checkout(self.plan.name, f"0772{suffix}", "EcoCash")
+			# the next 10-minute window lets the same phone try again
+			with patch("radius_desk.radius_desk.utils.hotspot_embed.time") as clock:
+				clock.time.return_value = 1_000_000_000 + 600
 				vs.create_web_checkout(self.plan.name, phone, "EcoCash")
 
 	def test_guest_web_checkout_confirm_success_completes_sale(self):
