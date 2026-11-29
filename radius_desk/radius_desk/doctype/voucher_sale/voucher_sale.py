@@ -443,6 +443,36 @@ def reset_voucher_sale(sale_name):
 	return {"ok": True}
 
 
+def _mark_integration_request_completed(merchant_reference, sale_name):
+	"""Mark this sale's Pesepay Integration Request Completed.
+
+	Deliberately not pesepay's whitelisted ``mark_pesepay_payment_confirmed``:
+	that gates on *submit* permission on the referenced document, which suits
+	POS/Sales Invoices but can never pass for a Voucher Sale (not submittable —
+	"Document Type is not submittable" for every user, even Administrator).
+	Callers have already authorised the confirmation: the guest path verified
+	SUCCESS with PesePay server-side, and the POS path checked write permission
+	on the sale. The IR must be a Pesepay request for exactly this sale.
+	"""
+	ir = frappe.db.get_value(
+		"Integration Request",
+		merchant_reference,
+		["integration_request_service", "reference_doctype", "reference_docname", "status"],
+		as_dict=True,
+	)
+	if (
+		not ir
+		or ir.integration_request_service != "Pesepay"
+		or ir.reference_doctype != "Voucher Sale"
+		or ir.reference_docname != sale_name
+	):
+		frappe.throw(_("No Pesepay payment found for Voucher Sale {0}.").format(sale_name))
+	if ir.status != "Completed":
+		frappe.db.set_value(
+			"Integration Request", merchant_reference, "status", "Completed", update_modified=True
+		)
+
+
 def _confirm_voucher_payment(merchant_reference, check_permission=True):
 	"""Shared payment-confirmation core.
 
@@ -468,12 +498,15 @@ def _confirm_voucher_payment(merchant_reference, check_permission=True):
 			)
 		)
 
+	if check_permission:
+		# The POS client reports SUCCESS itself, so only someone who may edit
+		# this sale can confirm it.
+		sale.check_permission("write")
+
 	# Only fulfill when the payment is confirmed — never promote an arbitrary
 	# status or fulfill after a failed confirmation.
-	from pesepay.overrides.invoice import mark_pesepay_payment_confirmed
-
 	try:
-		mark_pesepay_payment_confirmed(merchant_reference)
+		_mark_integration_request_completed(merchant_reference, sale.name)
 	except Exception as exc:
 		frappe.log_error(frappe.get_traceback(), "RadiusDesk mark IR confirmed")
 		frappe.throw(_("Payment could not be confirmed: {0}").format(exc))

@@ -19,7 +19,26 @@ SYSTEM_PERMISSIONS = {
 	"Voucher Sale": {"create": 1, "write": 1, "read": 1},
 	"Voucher Plan": {"read": 1},
 	"Radius Desk Settings": {"read": 1},
-	"Item": {"read": 1},
+	"Item": {"read": 1, "select": 1},
+	# Explicit `frappe.has_permission` checks in ERPNext's invoice build /
+	# validate / submit path (v16), all of which ignore `ignore_permissions`:
+	#   get_item_details.get_pos_profile        -> POS Profile read  (prod failure 2026-11-29)
+	#   get_item_details / stock.utils          -> Item select, Company select
+	#   sales_invoice (customer lookups)         -> Customer read
+	#   accounts_controller payment schedule    -> Payment Terms Template read, Payment Term select
+	#   stock.doctype.batch                     -> Batch select (batched voucher items)
+	# Mode of Payment / Price List / Currency / UOM reads are insurance for the
+	# same lookups. Read/select only — the service user never edits masters.
+	"POS Profile": {"read": 1},
+	"Customer": {"read": 1},
+	"Company": {"read": 1, "select": 1},
+	"Payment Terms Template": {"read": 1},
+	"Payment Term": {"read": 1, "select": 1},
+	"Batch": {"read": 1, "select": 1},
+	"Mode of Payment": {"read": 1},
+	"Price List": {"read": 1},
+	"Currency": {"read": 1},
+	"UOM": {"read": 1},
 	# Warehouse read is insurance for stock-item plans: POS Invoice submit runs
 	# warehouse lookup paths (e.g. get_warehouse_bin) even though the app's own
 	# voucher item is non-stock, and newer ERPNext runs explicit `has_permission`

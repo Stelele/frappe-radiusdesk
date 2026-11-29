@@ -453,6 +453,8 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 			{
 				"doctype": "Integration Request",
 				"integration_request_service": "Pesepay",
+				"reference_doctype": "Voucher Sale",
+				"reference_docname": sale.name,
 			}
 		)
 		ir.flags._name = "PES-TEST-REF-1"
@@ -722,8 +724,16 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		frappe.cache().delete(frappe.cache().make_key(f"rd-pesepay-poll:{token}"))
 		if frappe.db.exists("Integration Request", ref):
 			frappe.delete_doc("Integration Request", ref, force=True)
+		# Production shape: the IR references the Voucher Sale. (Without the
+		# reference, pesepay's submit-permission gate was never reached and this
+		# test passed while every real guest payment failed to fulfil.)
 		ir = frappe.get_doc(
-			{"doctype": "Integration Request", "integration_request_service": "Pesepay"}
+			{
+				"doctype": "Integration Request",
+				"integration_request_service": "Pesepay",
+				"reference_doctype": "Voucher Sale",
+				"reference_docname": sale.name,
+			}
 		)
 		ir.flags._name = ref
 		ir.insert(ignore_permissions=True)
@@ -755,6 +765,63 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		sale.reload()
 		self.assertEqual(sale.status, "Completed")
 		self.assertEqual(sale.voucher_code, f"GUEST-{suffix}")
+		self.assertEqual(frappe.db.get_value("Integration Request", ref, "status"), "Completed")
+
+	def test_confirm_rejects_integration_request_of_another_sale(self):
+		"""The confirmation only completes the Pesepay IR that belongs to the
+		sale being confirmed."""
+		suffix = uuid.uuid4().hex[:8]
+		ref = f"PES-OTHER-{suffix.upper()}"
+		sale = self._make_sale()
+		other = self._make_sale()
+		sale.db_set("status", "Payment Pending", update_modified=True)
+		sale.db_set("merchant_reference", ref, update_modified=True)
+		ir = frappe.get_doc(
+			{
+				"doctype": "Integration Request",
+				"integration_request_service": "Pesepay",
+				"reference_doctype": "Voucher Sale",
+				"reference_docname": other.name,
+			}
+		)
+		ir.flags._name = ref
+		ir.insert(ignore_permissions=True)
+
+		with self.assertRaises(frappe.ValidationError):
+			vs._confirm_voucher_payment(ref, check_permission=False)
+		self.assertNotEqual(frappe.db.get_value("Integration Request", ref, "status"), "Completed")
+		self.assertEqual(frappe.db.get_value("Voucher Sale", sale.name, "status"), "Payment Pending")
+
+	def test_system_user_passes_erpnext_invoice_permission_checks(self):
+		"""Every explicit has_permission check in ERPNext's invoice path must
+		pass for the service user that creates the voucher invoice. Production
+		failed on POS Profile read (2026-11-29) after the voucher was created."""
+		from radius_desk.radius_desk.utils.system_user import SYSTEM_USER, ensure_system_user
+
+		ensure_system_user()
+		profile = frappe.get_all("POS Profile", pluck="name", limit=1)
+		checks = [
+			("POS Profile", "read"),
+			("Customer", "read"),
+			("Company", "select"),
+			("Item", "read"),
+			("Item", "select"),
+			("Account", "read"),
+			("Payment Terms Template", "read"),
+			("Payment Term", "select"),
+			("Batch", "select"),
+			("POS Invoice", "submit"),
+			("Sales Invoice", "submit"),
+		]
+		original_user = frappe.session.user
+		frappe.set_user(SYSTEM_USER)
+		try:
+			denied = [f"{d}:{p}" for d, p in checks if not frappe.has_permission(d, p)]
+			if profile:
+				self.assertTrue(frappe.has_permission("POS Profile", "read", doc=profile[0]))
+		finally:
+			frappe.set_user(original_user)
+		self.assertEqual(denied, [])
 
 	def test_confirm_poll_backs_off_outbound_pesepay_calls(self):
 		"""confirm_voucher_web_checkout must not hammer PesaPay outbound —
