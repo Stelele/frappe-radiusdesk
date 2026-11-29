@@ -98,8 +98,13 @@
 				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.get_voucher_codes_for_invoice";
 
 			let attempt = 0;
+			// The Draft Voucher Sale is now inserted during submit, so a voucher
+			// invoice has records on the first poll; the grace window only
+			// covers the fallback where the job has to create them itself.
 			const GRACE_ATTEMPTS = 10; // wait ~7s before deciding it is not a voucher invoice
-			const MAX_ATTEMPTS = 30; // keep polling for fulfillment up to ~21s
+			// Fulfillment runs in a background worker, which on Frappe Cloud has
+			// been seen to start 12s+ after submit -- keep polling for ~60s.
+			const MAX_ATTEMPTS = 85;
 
 			function show_generating() {
 				$block.html(

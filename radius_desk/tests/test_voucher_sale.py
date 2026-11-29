@@ -575,6 +575,38 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		self.assertEqual(inv.radius_voucher_code, "AUTO-1")
 		self.assertEqual(inv.radius_voucher_plan, self.plan.name)
 
+	def test_auto_voucher_draft_exists_before_background_job(self):
+		"""The POS receipt polls right after submit, but the worker can start
+		10+ seconds later -- the Draft sale must exist at submit time, and the
+		job (enqueued after commit) only fulfills it."""
+		self._clear_wifi_item_prices()
+		with patch(
+			"radius_desk.radius_desk.utils.voucher_automation.frappe.enqueue"
+		) as mock_enqueue:
+			inv = self._make_sales_invoice()
+			inv.submit()
+
+		key = {"invoice_doctype": "Sales Invoice", "invoice_name": inv.name}
+		sale = frappe.get_doc("Voucher Sale", key)
+		self.assertEqual(sale.status, "Draft")
+		self.assertFalse(sale.voucher_code)
+		self.assertTrue(mock_enqueue.call_args.kwargs["enqueue_after_commit"])
+		codes = vs.get_voucher_codes_for_invoice("Sales Invoice", inv.name)
+		self.assertEqual([c["status"] for c in codes], ["Draft"])
+
+		from radius_desk.radius_desk.utils.voucher_automation import process_invoice_vouchers
+
+		with patch(
+			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector"
+		) as mock_conn:
+			mock_conn.return_value.create_voucher.return_value = {"id": 92, "name": "AUTO-LATE"}
+			process_invoice_vouchers("Sales Invoice", inv.name)
+
+		self.assertEqual(frappe.db.count("Voucher Sale", key), 1)
+		sale.reload()
+		self.assertEqual(sale.status, "Completed")
+		self.assertEqual(sale.voucher_code, "AUTO-LATE")
+
 	def test_auto_voucher_is_idempotent(self):
 		"""Re-submitting (or any second pass) must not create a second sale."""
 		with patch(
