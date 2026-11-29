@@ -151,8 +151,20 @@ frappe.ready(() => {
 				poll_interval = setInterval(poll_status, 3000);
 				$modalClose.hide();
 			})
-			.catch(() => {
-				set_status(__("Payment could not be initiated. Please try again."), true);
+			.catch((xhr) => {
+				// Frappe Cloud's proxy replaces the app's 429 JSON with its own
+				// "Daily Usage Limit Reached" HTML page, so key on the status code
+				// rather than the body. 429 here = the per-phone attempt cap.
+				if (xhr && xhr.status === 429) {
+					set_status(
+						__(
+							"Too many payment attempts for this number. Please wait about 10 minutes and try again.",
+						),
+						true,
+					);
+				} else {
+					set_status(__("Payment could not be initiated. Please try again."), true);
+				}
 				$payButton.prop("disabled", false);
 			});
 	});
