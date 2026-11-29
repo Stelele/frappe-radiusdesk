@@ -507,6 +507,10 @@ def _confirm_voucher_payment(merchant_reference, check_permission=True):
 	# status or fulfill after a failed confirmation.
 	try:
 		_mark_integration_request_completed(merchant_reference, sale.name)
+	except frappe.ValidationError:
+		# A clear validation message (e.g. the IR belongs to another sale):
+		# surface it as-is, not as a logged failure wrapped in a second message.
+		raise
 	except Exception as exc:
 		frappe.log_error(frappe.get_traceback(), "RadiusDesk mark IR confirmed")
 		frappe.throw(_("Payment could not be confirmed: {0}").format(exc))
