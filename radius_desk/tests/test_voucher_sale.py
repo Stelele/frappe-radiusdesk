@@ -657,6 +657,15 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		sale = frappe.get_doc("Voucher Sale", {"phone_number": "0778889900"})
 		self.assertEqual(sale.status, "Payment Failed")
 
+	def test_create_web_checkout_requires_phone_digits_before_rate_limit(self):
+		for phone in ("", None, "+-- ()"):
+			with patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.ensure_rate_limit"
+			) as mock_rl:
+				with self.assertRaises(frappe.ValidationError):
+					vs.create_web_checkout(self.plan.name, phone, "EcoCash")
+				mock_rl.assert_not_called()
+
 	def test_create_web_checkout_rate_limits_per_phone(self):
 		suffix = uuid.uuid4().hex[:6]
 		with patch(

@@ -550,8 +550,13 @@ def create_web_checkout(plan, phone_number, payment_method):
 	# hotspot clients share the cafe NAT so this stays generous). Every attempt
 	# counts, including declined/timed-out prompts, so the phone window is kept
 	# short: a customer who fumbles their PIN waits minutes, not an hour.
+	phone_digits = re.sub(r"[^0-9]", "", phone_number or "")
+	if not phone_digits:
+		# Reject before counting: every digit-less number would otherwise share
+		# one "web-checkout:phone:" bucket that a single caller could exhaust.
+		frappe.throw(_("A valid phone number is required."))
 	ensure_rate_limit(
-		f"web-checkout:phone:{re.sub(r'[^0-9]', '', phone_number or '')}",
+		f"web-checkout:phone:{phone_digits}",
 		WEB_CHECKOUT_PHONE_LIMIT,
 		WEB_CHECKOUT_PHONE_WINDOW_SECONDS,
 	)
