@@ -218,9 +218,10 @@ class TestEmbedPageRendering(IntegrationTestCase):
 
 	def test_payment_method_cards_rendered(self):
 		html = self._get("/voucher-checkout/")
-		self.assertEqual(html.count('class="rd-method-card'), 3)
-		for method in ("EcoCash", "InnBucks", "Omari"):
-			self.assertIn(f'data-method="{method}"', html)
+		# EcoCash only: InnBucks and Omari make the customer leave the page.
+		self.assertEqual(html.count('class="rd-method-card'), 1)
+		for method in ("InnBucks", "Omari"):
+			self.assertNotIn(f'data-method="{method}"', html)
 		self.assertIn(
 			'<button type="button" class="rd-method-card selected" role="radio" '
 			'aria-checked="true" data-method="EcoCash">EcoCash</button>',

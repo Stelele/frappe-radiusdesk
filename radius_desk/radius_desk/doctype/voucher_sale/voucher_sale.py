@@ -153,6 +153,11 @@ def _get_settings() -> frappe._dict:
 
 # Per-phone web checkout cap: 5 payment prompts per 10-minute fixed window.
 WEB_CHECKOUT_PHONE_LIMIT = 5
+# Methods the guest WiFi checkout accepts. Only EcoCash is approved without
+# leaving the page (its PIN prompt pops up over it). InnBucks needs a code typed
+# into *569# or its app, and Omari a one-time code from an SMS; switching apps
+# closes the phone's hotspot sign-in window, so those sales never finish.
+WEB_CHECKOUT_METHODS = ("EcoCash",)
 WEB_CHECKOUT_PHONE_WINDOW_SECONDS = 600
 
 
@@ -696,6 +701,9 @@ def create_web_checkout(plan, phone_number, payment_method, client_mac=None):
 	# hotspot clients share the cafe NAT so this stays generous). Every attempt
 	# counts, including declined/timed-out prompts, so the phone window is kept
 	# short: a customer who fumbles their PIN waits minutes, not an hour.
+	if payment_method not in WEB_CHECKOUT_METHODS:
+		# A page cached before InnBucks/Omari were removed can still send them.
+		frappe.throw(_("Please pay with {0}.").format(_(" or ").join(WEB_CHECKOUT_METHODS)))
 	phone_digits = re.sub(r"[^0-9]", "", phone_number or "")
 	if not phone_digits:
 		# Reject before counting: every digit-less number would otherwise share

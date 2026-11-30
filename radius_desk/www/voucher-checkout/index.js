@@ -18,10 +18,11 @@ frappe.ready(() => {
 	const $modal = $("#checkout-modal");
 	const $modalClose = $("#modal-close");
 
+	// EcoCash only: its PIN prompt pops up over this page. InnBucks (code typed
+	// into *569#/the app) and Omari (SMS one-time code) make the customer leave
+	// the page, which closes the hotspot sign-in window on phones.
 	const METHOD_HINTS = {
 		EcoCash: "Approve on your phone with your EcoCash PIN — works without mobile data.",
-		InnBucks: "The InnBucks app needs mobile data to approve — keep mobile data ON.",
-		Omari: "The Omari app needs mobile data to approve — keep mobile data ON.",
 	};
 	const $methodHint = $("#method-hint");
 	const $methodFallback = $("#payment-method-fallback");
