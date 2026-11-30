@@ -1102,6 +1102,28 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		self.assertEqual(result, {"status": "Payment Pending"})
 		self.assertEqual(frappe.db.count("Error Log"), errors_before, "a busy sale is not an error")
 
+	def test_lock_refuses_a_deleted_sale(self):
+		sale = self._make_sale()
+		frappe.db.delete("Voucher Sale", sale.name)
+		with self.assertRaises(frappe.DoesNotExistError):
+			vs._lock_sale(sale)
+
+	def test_webhook_skip_on_busy_sale_is_logged(self):
+		sale = self._make_sale()
+		with (
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._lock_sale",
+				side_effect=vs.VoucherSaleBusyError("busy"),
+			),
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.fulfill_voucher_sale"
+			) as fulfill,
+			patch("frappe.logger") as logger,
+		):
+			sale.on_payment_authorized("Completed")
+		fulfill.assert_not_called()
+		self.assertIn(sale.name, logger.return_value.info.call_args.args[0])
+
 	def test_ensure_system_user_does_not_commit(self):
 		"""It runs mid-fulfillment; a commit there releases the sale lock."""
 		from radius_desk.radius_desk.utils.system_user import ensure_system_user
