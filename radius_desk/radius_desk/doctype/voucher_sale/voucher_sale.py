@@ -664,7 +664,7 @@ def create_web_checkout(plan, phone_number, payment_method, client_mac=None):
 	# short: a customer who fumbles their PIN waits minutes, not an hour.
 	if payment_method not in WEB_CHECKOUT_METHODS:
 		# A page cached before InnBucks/Omari were removed can still send them.
-		frappe.throw(_("Please pay with EcoCash."))
+		frappe.throw(_("Please pay with {0}.").format(_(" or ").join(WEB_CHECKOUT_METHODS)))
 	phone_digits = re.sub(r"[^0-9]", "", phone_number or "")
 	if not phone_digits:
 		# Reject before counting: every digit-less number would otherwise share
