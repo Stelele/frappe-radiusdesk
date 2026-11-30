@@ -344,6 +344,20 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		self.assertEqual(sale.merchant_reference, "PES-1")
 		self.assertEqual(sale.sale_source, "Web")
 
+	def test_create_web_checkout_rejects_methods_that_leave_the_page(self):
+		"""InnBucks and Omari can't finish inside the hotspot sign-in window;
+		an old cached page that still offers them must not start a sale."""
+		for method in ("InnBucks", "Omari"):
+			with self.subTest(method=method):
+				before = frappe.db.count("Voucher Sale", {"sale_source": "Web"})
+				with patch(
+					"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.initiate_voucher_payment"
+				) as init:
+					with self.assertRaises(frappe.ValidationError):
+						vs.create_web_checkout(self.plan.name, "0771239876", method)
+				init.assert_not_called()
+				self.assertEqual(frappe.db.count("Voucher Sale", {"sale_source": "Web"}), before)
+
 	def test_create_web_checkout_works_as_guest(self):
 		"""The public checkout runs as Guest; initiation must not require read
 		permission on Voucher Sale (the sale is created by the same request)."""
@@ -632,15 +646,15 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 
 	def test_create_web_checkout_rejects_unknown_method(self):
 		"""The card selector must not smuggle unvalidated values: an unknown
-		payment_method is rejected by the DocType's Select options before any
-		gateway call (belt-and-braces behind the combo check)."""
+		payment_method is rejected (by the web checkout's method allow-list,
+		ahead of the DocType's Select options) before any gateway call."""
 		with (
 			patch(
 				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
 			) as mock_pay,
 			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.get_pesepay_mode_of_payment"),
 		):
-			with self.assertRaisesRegex(frappe.ValidationError, "cannot be"):
+			with self.assertRaises(frappe.ValidationError):
 				vs.create_web_checkout(self.plan.name, "0777777777", "FakePay")
 
 		mock_pay.assert_not_called()
