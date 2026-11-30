@@ -1,9 +1,15 @@
 import uuid
+from unittest.mock import patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
 
-from radius_desk.radius_desk.utils.hotspot_embed import ensure_rate_limit, normalize_mac, validate_hotspot_url
+from radius_desk.radius_desk.utils.hotspot_embed import (
+	ensure_rate_limit,
+	normalize_mac,
+	portal_origin,
+	validate_hotspot_url,
+)
 
 
 class TestValidateHotspotUrl(IntegrationTestCase):
@@ -159,3 +165,34 @@ class TestNormalizeMac(IntegrationTestCase):
 			"3E%3A37%3A08%3A80%3A94%3A3C",
 		):
 			self.assertIsNone(normalize_mac(raw), raw)
+
+
+class TestPortalOrigin(IntegrationTestCase):
+	def _origin_for(self, prefix):
+		with patch("frappe.db.get_single_value", return_value=prefix):
+			return portal_origin()
+
+	def test_origin_is_scheme_host_and_non_default_port(self):
+		self.assertEqual(
+			self._origin_for("https://radius.giftmugweni.com/login/"), "https://radius.giftmugweni.com"
+		)
+		self.assertEqual(
+			self._origin_for("https://radius.giftmugweni.com:443/login/"), "https://radius.giftmugweni.com"
+		)
+		self.assertEqual(
+			self._origin_for("https://portal.example.com:8443/login/"), "https://portal.example.com:8443"
+		)
+
+	def test_userinfo_never_reaches_origin(self):
+		self.assertEqual(
+			self._origin_for("https://user:pass@radius.giftmugweni.com/login/"),
+			"https://radius.giftmugweni.com",
+		)
+
+	def test_bad_prefixes_give_no_origin(self):
+		for prefix in (
+			"http://radius.giftmugweni.com/login/",
+			"https://radius.giftmugweni.com:abc/",
+			"nonsense",
+		):
+			self.assertIsNone(self._origin_for(prefix), prefix)
