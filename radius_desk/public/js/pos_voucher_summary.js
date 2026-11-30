@@ -55,7 +55,7 @@
 		// forever since that class only exists on the POS page).
 		if (!window.location.pathname.includes("point-of-sale")) return;
 		if (!window.erpnext) return;
-		const POS = erpnext.PointOfSale;
+		const POS = window.erpnext.PointOfSale;
 		if (!POS || !POS.PastOrderSummary) {
 			// page script not loaded yet; retry shortly
 			setTimeout(patch_pos_summary, 300);
