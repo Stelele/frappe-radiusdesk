@@ -257,18 +257,31 @@ def get_invoice_vouchers(doctype, invoice_name) -> list[frappe._dict]:
 	)
 
 
+def invoice_voucher_fields(doctype, invoice_name, sale: "VoucherSale | None" = None) -> dict:
+	"""The invoice's ``radius_voucher_code`` / ``radius_voucher_plan`` values:
+	every voucher code, comma-separated, and the plan when they all share one.
+	A mixed-plan invoice (say 1 Hour + 24 Hour) gets no single plan rather
+	than whichever sale was stamped last; the receipt lists each code's plan.
+	*sale* is included even if its code isn't visible yet."""
+	vouchers = [(v.voucher_code, v.plan) for v in get_invoice_vouchers(doctype, invoice_name)]
+	if sale and sale.voucher_code and sale.voucher_code not in {code for code, _ in vouchers}:
+		vouchers.append((sale.voucher_code, sale.plan))
+	plans = {plan for _, plan in vouchers}
+	return {
+		"radius_voucher_code": ", ".join(code for code, _ in vouchers),
+		"radius_voucher_plan": plans.pop() if len(plans) == 1 else None,
+	}
+
+
 def _stamp_invoice(sale: "VoucherSale"):
 	"""Write all of the invoice's voucher codes onto it, not just this sale's:
 	writing one code per sale left a qty-3 invoice showing only the last."""
 	if not sale.invoice_doctype or not sale.invoice_name:
 		return
-	codes = [v.voucher_code for v in get_invoice_vouchers(sale.invoice_doctype, sale.invoice_name)]
-	if sale.voucher_code and sale.voucher_code not in codes:
-		codes.append(sale.voucher_code)
 	frappe.db.set_value(
 		sale.invoice_doctype,
 		sale.invoice_name,
-		{"radius_voucher_code": ", ".join(codes), "radius_voucher_plan": sale.plan},
+		invoice_voucher_fields(sale.invoice_doctype, sale.invoice_name, sale),
 		update_modified=True,
 	)
 
