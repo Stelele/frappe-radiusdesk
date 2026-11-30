@@ -33,7 +33,9 @@ class VoucherSale(Document):
 		except VoucherSaleBusyError:
 			# Another request is fulfilling this sale right now. Leave a trace so
 			# a skipped webhook can be correlated if that request then fails.
-			frappe.logger("radius_desk").info(f"Voucher Sale {self.name} busy; skipped on_payment_authorized")
+			frappe.logger("radius_desk").info(
+				"Voucher Sale %s busy; skipped on_payment_authorized", self.name
+			)
 			return
 		if self.status in SUCCESS_STATUSES:
 			return

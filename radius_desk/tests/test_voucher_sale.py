@@ -1122,7 +1122,10 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		):
 			sale.on_payment_authorized("Completed")
 		fulfill.assert_not_called()
-		self.assertIn(sale.name, logger.return_value.info.call_args.args[0])
+		self.assertEqual(
+			logger.return_value.info.call_args.args,
+			("Voucher Sale %s busy; skipped on_payment_authorized", sale.name),
+		)
 
 	def test_ensure_system_user_does_not_commit(self):
 		"""It runs mid-fulfillment; a commit there releases the sale lock."""
