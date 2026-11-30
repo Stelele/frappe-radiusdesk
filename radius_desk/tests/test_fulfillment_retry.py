@@ -225,6 +225,48 @@ class TestFulfillmentRetry(AccountsTestMixin, IntegrationTestCase):
 
 		self.assertIn(name, selected)
 
+	def test_busy_sale_is_skipped_not_reported(self):
+		"""A sale another request is fulfilling right now is skipped quietly:
+		no operator email, no Error Log, status untouched."""
+		import threading
+
+		name = self._make_failed_sale()
+		site = frappe.local.site
+		locked, release = threading.Event(), threading.Event()
+
+		def holder():
+			frappe.init(site=site)
+			frappe.connect()
+			try:
+				frappe.db.sql("SELECT name FROM `tabVoucher Sale` WHERE name=%s FOR UPDATE", name)
+				locked.set()
+				release.wait(30)
+				frappe.db.rollback()
+			finally:
+				frappe.destroy()
+
+		thread = threading.Thread(target=holder)
+		thread.start()
+		self.assertTrue(locked.wait(10))
+		errors_before = frappe.db.count("Error Log")
+		try:
+			with (
+				patch.object(fr_retry, "BATCH_LIMIT", 1),
+				patch(
+					"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector"
+				) as mock_conn,
+				patch.object(fr_retry, "_notify_operator") as notify,
+			):
+				fr_retry.retry_fulfillment_failed_sales()
+		finally:
+			release.set()
+			thread.join(30)
+
+		mock_conn.return_value.create_voucher.assert_not_called()
+		notify.assert_not_called()
+		self.assertEqual(frappe.db.count("Error Log"), errors_before)
+		self.assertEqual(frappe.db.get_value("Voucher Sale", name, "status"), "Fulfillment Failed")
+
 	def test_ambiguous_remote_failure_adopts_existing_voucher(self):
 		"""If RadiusDesk created the voucher but the response was lost (timeout
 		mid-flight), the sale is Fulfillment Failed with no code — the retry

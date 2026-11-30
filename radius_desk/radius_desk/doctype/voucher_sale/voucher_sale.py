@@ -28,6 +28,10 @@ class VoucherSale(Document):
 		"""Called by the pesepay webhook / scheduler on successful payment."""
 		if status != "Completed":
 			return
+		try:
+			_lock_sale(self)
+		except VoucherSaleBusyError:
+			return  # another request is fulfilling this sale right now
 		if self.status in SUCCESS_STATUSES:
 			return
 		self.db_set("status", "Payment Confirmed", update_modified=True)
@@ -35,6 +39,57 @@ class VoucherSale(Document):
 			fulfill_voucher_sale(self.name)
 		except Exception:
 			frappe.log_error(frappe.get_traceback(), "RadiusDesk fulfillment via payment hook")
+
+
+# ---------------------------------------------------------------------------
+# Concurrency
+# ---------------------------------------------------------------------------
+
+_LOCKED_FIELDS = ("status", "voucher_code", "voucher_id", "invoice_doctype", "invoice_name")
+
+
+class VoucherSaleBusyError(frappe.ValidationError):
+	"""Another request is confirming or fulfilling this Voucher Sale right now."""
+
+
+def _lock_sale(sale: "VoucherSale") -> "VoucherSale":
+	"""Row-lock the sale for the rest of this transaction and refresh its
+	fulfillment fields from the latest committed row. Call before deciding
+	whether to confirm or fulfill; raises VoucherSaleBusyError instead of
+	waiting.
+
+	Several callers can fulfill the same sale at once: the checkout page's
+	guest poll (every 3 s; two overlap when a PesaPay poll is slow), the PesaPay
+	webhook and the scheduler. Unlocked, two overlapping polls both created a
+	POS Invoice for RD-VS-20261130-00060.
+
+	Rules learned from pos_expenses' POS submit guard:
+	- Never wait: ``FOR UPDATE NOWAIT``. A waiting request holds a DB connection
+	  and a web worker; on Frappe Cloud that pile-up exhausted connections (1040)
+	  and the daily request-time quota. The loser backs off, and the guest page
+	  just polls again.
+	- The lock only lasts until the next COMMIT, so nothing between here and the
+	  final write may commit (ensure_system_user used to, mid-fulfillment; that
+	  is what released the lock in production).
+	- A plain re-read returns this transaction's old REPEATABLE READ snapshot;
+	  the locking read returns the latest committed row. With
+	  innodb_snapshot_isolation=ON (MariaDB 11.6+), a row changed since the
+	  snapshot raises ER_CHECKREAD instead (QueryDeadlockError). Both that and
+	  NOWAIT's lock error (QueryTimeoutError) mean "someone else has it". The
+	  caller should roll back before reading again."""
+	try:
+		fresh = frappe.db.get_value(
+			"Voucher Sale", sale.name, _LOCKED_FIELDS, as_dict=True, for_update=True, wait=False
+		)
+	except (frappe.QueryTimeoutError, frappe.QueryDeadlockError) as exc:
+		raise VoucherSaleBusyError(
+			_(
+				"Voucher Sale {0} is being processed by another request. Please retry in a few seconds."
+			).format(sale.name)
+		) from exc
+	if fresh:
+		sale.update(fresh)
+	return sale
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +545,7 @@ def _confirm_voucher_payment(merchant_reference, check_permission=True):
 	if not sale_name:
 		return {"ok": False, "error": _("No voucher sale found for this payment.")}
 
-	sale = frappe.get_doc("Voucher Sale", sale_name, check_permission=check_permission)
+	sale = _lock_sale(frappe.get_doc("Voucher Sale", sale_name, check_permission=check_permission))
 	if sale.status in SUCCESS_STATUSES and sale.voucher_code and sale.invoice_name:
 		return _fulfillment_result(sale)
 	if sale.status not in ("Payment Pending", "Payment Confirmed"):
@@ -793,6 +848,15 @@ def confirm_voucher_web_checkout(checkout_token):
 			if pesa_status == "FAILED":
 				sale.db_set("status", "Payment Failed", update_modified=True)
 				return {"status": "Payment Failed"}
+		except VoucherSaleBusyError:
+			# Another request (an overlapping poll or the webhook) is fulfilling
+			# this sale. Drop our stale snapshot and report the latest state; the
+			# page keeps polling until it sees Completed.
+			frappe.db.rollback()
+			sale = frappe.get_doc("Voucher Sale", sale_name, ignore_permissions=True)
+			if sale.status == "Completed" and sale.voucher_code:
+				return {"status": "Completed", **_fulfillment_result(sale)}
+			return {"status": sale.status}
 		except Exception:
 			frappe.log_error(frappe.get_traceback(), "RadiusDesk web checkout poll")
 
@@ -825,7 +889,7 @@ def fulfill_voucher_sale(sale_name):
 	a sale that already has a voucher but no invoice (e.g. the invoice step
 	failed on a prior run) resumes from the invoice step instead of re-creating
 	the voucher."""
-	sale = frappe.get_doc("Voucher Sale", sale_name, ignore_permissions=True)
+	sale = _lock_sale(frappe.get_doc("Voucher Sale", sale_name, ignore_permissions=True))
 	if sale.status == "Completed" and sale.voucher_code:
 		return _fulfillment_result(sale)
 	if sale.status in SUCCESS_STATUSES and sale.voucher_code and sale.invoice_doctype and sale.invoice_name:
