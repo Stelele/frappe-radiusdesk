@@ -10,7 +10,11 @@ no_cache = 1
 
 def get_context(context):
 	from radius_desk.radius_desk.doctype.voucher_sale.voucher_sale import get_voucher_plans
-	from radius_desk.radius_desk.utils.hotspot_embed import validate_hotspot_url
+	from radius_desk.radius_desk.utils.hotspot_embed import (
+		DEFAULT_PORTAL_RETURN_PREFIX,
+		normalize_mac,
+		validate_hotspot_url,
+	)
 
 	context.no_cache = 1
 	context.plans = get_voucher_plans()
@@ -31,7 +35,7 @@ def get_context(context):
 		# The validator only ever allows this single pinned https prefix.
 		return_prefix = (
 			frappe.db.get_single_value("Radius Desk Settings", "hotspot_portal_return_prefix")
-			or "https://radius.giftmugweni.com/login/"
+			or DEFAULT_PORTAL_RETURN_PREFIX
 		)
 		# NOTE: embed_json is rendered with | safe in index.html — only values
 		# validated by validate_hotspot_url may ever go into it (charset is
@@ -40,4 +44,10 @@ def get_context(context):
 			frappe.form_dict.get("linklogin"), expected_url=expected, return_prefix=return_prefix
 		)
 		context.linkorig = validate_hotspot_url(frappe.form_dict.get("linkorig"), expected_url=expected)
-		context.embed_json = json.dumps({"linklogin": context.linklogin, "linkorig": context.linkorig})
+		# The buyer's device MAC, passed by the login page's Buy link. Stored on
+		# the sale so the login page can offer the code again on this device
+		# (welcome back). normalize_mac only lets through hex and colons.
+		context.client_mac = normalize_mac(frappe.form_dict.get("mac"))
+		context.embed_json = json.dumps(
+			{"linklogin": context.linklogin, "linkorig": context.linkorig, "mac": context.client_mac}
+		)

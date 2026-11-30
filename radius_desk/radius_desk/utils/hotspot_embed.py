@@ -114,6 +114,46 @@ def _sanitize_hotspot_url(url: str | None) -> str | None:
 	return url.strip()
 
 
+DEFAULT_PORTAL_RETURN_PREFIX = "https://radius.giftmugweni.com/login/"
+
+_MAC_HEX_RE = re.compile(r"[0-9A-Fa-f]")
+
+
+def normalize_mac(mac: str | None) -> str | None:
+	"""Return ``AA:BB:CC:DD:EE:FF`` for any common MAC spelling (colons,
+	dashes, dots, none, any case), or None if it isn't exactly 12 hex digits.
+
+	The router passes the device MAC to the login page as ``mac=`` (from
+	RouterOS ``$(mac-esc)``). The checkout page and the welcome-back lookup
+	both go through this, so stored and queried values always compare equal,
+	and only safe characters ever reach JSON/HTML."""
+	if not mac:
+		return None
+	mac = mac.strip()
+	if len(mac) > 32 or re.search(r"[^0-9A-Fa-f:.\-]", mac):
+		return None
+	digits = "".join(_MAC_HEX_RE.findall(mac)).upper()
+	if len(digits) != 12:
+		return None
+	return ":".join(digits[i : i + 2] for i in range(0, 12, 2))
+
+
+def portal_origin() -> str | None:
+	"""``scheme://host[:port]`` of the captive-portal login page (Radius Desk
+	Settings > Hotspot Portal Return Prefix), or None if it isn't https."""
+	prefix = (
+		frappe.db.get_single_value("Radius Desk Settings", "hotspot_portal_return_prefix")
+		or DEFAULT_PORTAL_RETURN_PREFIX
+	)
+	try:
+		parts = urlsplit(prefix.strip())
+	except ValueError:
+		return None
+	if parts.scheme != "https" or not parts.netloc:
+		return None
+	return f"{parts.scheme}://{parts.netloc}"
+
+
 def ensure_rate_limit(identifier: str, limit: int, window_seconds: int) -> None:
 	"""Raise TooManyRequestsError once `identifier` is used more than `limit`
 	times in the current fixed window. Cache-backed, best-effort; fails open if

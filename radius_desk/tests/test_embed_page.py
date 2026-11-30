@@ -105,6 +105,22 @@ class TestEmbedContext(IntegrationTestCase):
 		self.assertEqual(parsed["linklogin"], droplet_url)
 
 
+	def test_embed_mode_passes_normalized_mac(self):
+		frappe.local.form_dict = frappe._dict(
+			{"embed": "1", "linklogin": "http://192.168.88.1/login", "mac": "3e:37:08:80:94:3c"}
+		)
+		context = self._get_context()
+		self.assertEqual(json.loads(context.embed_json)["mac"], "3E:37:08:80:94:3C")
+
+	def test_embed_mode_drops_invalid_mac(self):
+		frappe.local.form_dict = frappe._dict(
+			{"embed": "1", "linklogin": "http://192.168.88.1/login", "mac": '"></script><script>x'}
+		)
+		context = self._get_context()
+		self.assertIsNone(json.loads(context.embed_json)["mac"])
+		self.assertNotIn("<script>", context.embed_json)
+
+
 class TestEmbedPageRendering(IntegrationTestCase):
 	def _get(self, path):
 		client = frappe.utils.get_test_client()
@@ -141,6 +157,37 @@ class TestEmbedPageRendering(IntegrationTestCase):
 		html = self._get("/voucher-checkout/")
 		self.assertIn("xhr.status === 429", html)
 		self.assertIn("Too many payment attempts for this number", html)
+
+	def test_checkout_js_sends_client_mac(self):
+		html = self._get("/voucher-checkout/")
+		self.assertIn("client_mac: (window.RD_EMBED && window.RD_EMBED.mac)", html)
+
+	def test_welcome_back_allows_cors_for_portal_origin_only(self):
+		"""The droplet login page calls the lookup cross-origin; the response
+		must carry CORS for that origin and nothing for any other."""
+		client = frappe.utils.get_test_client()
+		site = frappe.local.site
+		path = (
+			"/api/method/radius_desk.radius_desk.doctype.voucher_sale.voucher_sale"
+			".get_welcome_back_voucher?mac=02:00:00:00:00:01"
+		)
+		results = {}
+
+		def call(origin):
+			with patch("frappe.app.get_site_name", return_value=site):
+				results[origin] = client.get(path, headers={"Origin": origin})
+
+		for origin in ("https://radius.giftmugweni.com", "https://evil.example.com"):
+			frappe.cache().delete_keys("rd-rate-limit:*")
+			thread = Thread(target=call, args=(origin,))
+			thread.start()
+			thread.join()
+
+		good = results["https://radius.giftmugweni.com"]
+		self.assertEqual(good.status_code, 200, good.get_data(as_text=True))
+		self.assertEqual(good.headers.get("Access-Control-Allow-Origin"), "https://radius.giftmugweni.com")
+		self.assertEqual(good.get_json()["message"], {"found": False})
+		self.assertIsNone(results["https://evil.example.com"].headers.get("Access-Control-Allow-Origin"))
 
 	def test_normal_page_still_has_chrome(self):
 		html = self._get("/voucher-checkout/")

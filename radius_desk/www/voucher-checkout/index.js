@@ -135,7 +135,12 @@ frappe.ready(() => {
 		frappe
 			.call({
 				method: "radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.create_web_checkout",
-				args: { plan: selected_plan, phone_number: phone, payment_method: selected_method },
+				args: {
+					plan: selected_plan,
+					phone_number: phone,
+					payment_method: selected_method,
+					client_mac: (window.RD_EMBED && window.RD_EMBED.mac) || "",
+				},
 				silent: true,
 				error_msg: document.getElementById("checkout-error-sink"),
 			})
