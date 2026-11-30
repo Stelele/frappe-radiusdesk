@@ -658,15 +658,15 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		)
 		self.assertEqual(perm, 1)
 
-	def _make_sales_invoice(self):
+	def _make_sales_invoice(self, qty=1):
 		return frappe.get_doc(
 			{
 				"doctype": "Sales Invoice",
 				"customer": "Walk-in Customer",
 				"company": "_Test Company",
 				"currency": "INR",
-				"items": [{"item_code": "WiFi Voucher", "qty": 1, "rate": 10}],
-				"payments": [{"mode_of_payment": "Pesepay-Test Gateway", "amount": 10}],
+				"items": [{"item_code": "WiFi Voucher", "qty": qty, "rate": 10}],
+				"payments": [{"mode_of_payment": "Pesepay-Test Gateway", "amount": 10 * qty}],
 			}
 		).insert(ignore_permissions=True)
 
@@ -713,6 +713,87 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		inv.reload()
 		self.assertEqual(inv.radius_voucher_code, "AUTO-1")
 		self.assertEqual(inv.radius_voucher_plan, self.plan.name)
+
+	def test_multi_voucher_invoice_shows_every_code(self):
+		"""A qty-3 sale makes three vouchers; the invoice field and the receipt
+		print must carry all three, not just the last one fulfilled."""
+		self._clear_wifi_item_prices()
+		with patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn:
+			mock_conn.return_value.create_voucher.side_effect = [
+				{"id": 11, "name": "MULTI-1"},
+				{"id": 12, "name": "MULTI-2"},
+				{"id": 13, "name": "MULTI-3"},
+			]
+			inv = self._make_sales_invoice(qty=3)
+			inv.submit()
+
+		inv.reload()
+		self.assertEqual(inv.radius_voucher_code, "MULTI-1, MULTI-2, MULTI-3")
+		self.assertEqual(
+			[v.voucher_code for v in vs.get_invoice_vouchers("Sales Invoice", inv.name)],
+			["MULTI-1", "MULTI-2", "MULTI-3"],
+		)
+		html = frappe.get_print("Sales Invoice", inv.name, print_format="Voucher Receipt - Sales")
+		for code in ("MULTI-1", "MULTI-2", "MULTI-3"):
+			self.assertIn(code, html)
+		self.assertIn("Voucher Codes", html)
+
+	def test_mixed_plan_invoice_has_no_single_plan(self):
+		"""Two vouchers on different plans: the invoice keeps both codes but no
+		single plan, rather than whichever sale was stamped last."""
+		self._clear_wifi_item_prices()
+		with patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn:
+			mock_conn.return_value.create_voucher.side_effect = [
+				{"id": 31, "name": "MIX-1"},
+				{"id": 32, "name": "MIX-2"},
+			]
+			inv = self._make_sales_invoice(qty=2)
+			inv.submit()
+		sales = frappe.get_all(
+			"Voucher Sale",
+			filters={"invoice_doctype": "Sales Invoice", "invoice_name": inv.name},
+			pluck="name",
+			order_by="creation asc",
+		)
+		self.assertEqual(
+			vs.invoice_voucher_fields("Sales Invoice", inv.name)["radius_voucher_plan"], self.plan.name
+		)
+
+		# Disabled so it never becomes the plan other tests' invoices resolve to.
+		other_plan = frappe.copy_doc(self.plan)
+		other_plan.plan_name = "Mixed Plan " + frappe.generate_hash(length=5)
+		other_plan.enabled = 0
+		other_plan.insert(ignore_permissions=True)
+		try:
+			frappe.db.set_value("Voucher Sale", sales[1], "plan", other_plan.name)
+			fields = vs.invoice_voucher_fields("Sales Invoice", inv.name)
+		finally:
+			frappe.db.set_value("Voucher Sale", sales[1], "plan", self.plan.name)
+			frappe.delete_doc("Voucher Plan", other_plan.name, force=True)
+
+		self.assertEqual(fields["radius_voucher_code"], "MIX-1, MIX-2")
+		self.assertIsNone(fields["radius_voucher_plan"])
+
+	def test_restamp_patch_fixes_invoices_stamped_with_one_code(self):
+		"""Invoices fulfilled before the fix kept only the last code; the patch
+		writes all of them back."""
+		from radius_desk.patches.v16 import restamp_multi_voucher_invoices
+
+		self._clear_wifi_item_prices()
+		with patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn:
+			mock_conn.return_value.create_voucher.side_effect = [
+				{"id": 21, "name": "OLD-1"},
+				{"id": 22, "name": "OLD-2"},
+			]
+			inv = self._make_sales_invoice(qty=2)
+			inv.submit()
+		inv.db_set("radius_voucher_code", "OLD-2")  # what the old stamping left
+
+		restamp_multi_voucher_invoices.execute()
+
+		self.assertEqual(
+			frappe.db.get_value("Sales Invoice", inv.name, "radius_voucher_code"), "OLD-1, OLD-2"
+		)
 
 	def test_auto_voucher_draft_exists_before_background_job(self):
 		"""The POS receipt polls right after submit, but the worker can start

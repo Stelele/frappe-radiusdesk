@@ -82,10 +82,7 @@ doctype_js = {}
 # ----------
 
 # add methods and filters to jinja environment
-# jinja = {
-# 	"methods": "radius_desk.utils.jinja_methods",
-# 	"filters": "radius_desk.utils.jinja_filters"
-# }
+jinja = {"methods": ["radius_desk.radius_desk.utils.jinja.radius_invoice_vouchers"]}
 
 # Installation
 # ------------
