@@ -4,9 +4,12 @@ import frappe
 
 CUSTOM_FIELDS = [
 	{
+		# One invoice can carry several vouchers (qty 3 of a plan), so this holds
+		# every code, comma-separated. Small Text, not Data: Data caps at 140
+		# characters, about nine codes.
 		"fieldname": "radius_voucher_code",
-		"label": "Radius Voucher Code",
-		"fieldtype": "Data",
+		"label": "Radius Voucher Codes",
+		"fieldtype": "Small Text",
 		"module": "Radius Desk",
 		"insert_after": "rounded_total",
 	},
@@ -28,10 +31,26 @@ def after_migrate():
 	Invoice mode so the app's POS invoices are accepted site-wide, and ensure the
 	app-owned system user (used for privileged POS Invoice work) exists."""
 	_ensure_pos_invoice_mode()
+	sync_custom_fields()
+	from radius_desk.radius_desk.utils.system_user import ensure_system_user
+
+	ensure_system_user()
+	frappe.db.commit()
+
+
+def sync_custom_fields():
+	"""Create the invoice custom fields, and bring existing ones in line with
+	CUSTOM_FIELDS when their label or fieldtype changed (saving the Custom
+	Field alters the column)."""
 	for doctype in INVOICE_DOCTYPES:
 		for cf in CUSTOM_FIELDS:
 			name = f"{doctype}-{cf['fieldname']}"
 			if frappe.db.exists("Custom Field", name):
+				field = frappe.get_doc("Custom Field", name)
+				if field.fieldtype != cf["fieldtype"] or field.label != cf["label"]:
+					field.fieldtype = cf["fieldtype"]
+					field.label = cf["label"]
+					field.save(ignore_permissions=True)
 				continue
 			frappe.get_doc(
 				{
@@ -45,10 +64,6 @@ def after_migrate():
 					"insert_after": cf["insert_after"],
 				}
 			).insert(ignore_permissions=True)
-	from radius_desk.radius_desk.utils.system_user import ensure_system_user
-
-	ensure_system_user()
-	frappe.db.commit()
 
 
 def _ensure_pos_invoice_mode():
