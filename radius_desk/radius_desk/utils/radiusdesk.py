@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import frappe
 from frappe.utils import get_request_session
 
@@ -13,6 +15,7 @@ class RadiusDeskConnector:
 
 	Login: POST {base}/dashboard/authenticate.json -> {"success": true, "data": {"token": ...}}
 	Voucher creation: POST {base}/vouchers/add.json -> {"success": true, "data": [{id, name}]}
+	Voucher list: GET {base}/vouchers/index.json?cloud_id=&filter=[...] -> {"success": true, "items": [...]}
 	The token is passed both as the ``token`` form field and the ``Token`` cookie.
 	"""
 
@@ -61,37 +64,71 @@ class RadiusDeskConnector:
 			raise RadiusDeskException(f"RadiusDesk login rejected: {data.get('message', '')}")
 		return data["data"]["token"]
 
-	def find_voucher_by_extra_value(self, extra_value: str) -> dict | None:
-		"""Return the first voucher {id, name} whose extra_value matches, or None.
+	def _voucher_row_by_extra_value(self, extra_value: str) -> dict | None:
+		"""Return the full RadiusDesk voucher row whose extra_value is exactly
+		``extra_value``, or None.
 
-		Best-effort duplicate guard: vouchers are created with
-		extra_value=sale.name, so a lookup hit means a previous create
-		succeeded even if its response was lost (ambiguous timeout) and the
-		sale was left Fulfillment Failed with no recorded code."""
+		Shape of the RadiusDesk API (VouchersController::index +
+		CommonQueryFlatComponent, checked against the droplet source):
+		- ``cloud_id`` is required; every row is scoped to it.
+		- Column filters go in a JSON ``filter`` list of
+		  ``{"operator", "property", "value"}``. A bare ``?extra_value=`` param
+		  is ignored.
+		- String filters only support ``like`` (``%value%``), so
+		  ``RD-VS-...-0004`` would also match ``...-00046``. Only an exact
+		  match counts.
+		- Rows come back under ``items`` (plus ``success`` / ``totalCount``).
+		"""
 		url = f"{self._base_url}/vouchers/index.json"
 		token = self._get_token()
+		params = {
+			"token": token,
+			"cloud_id": self._cloud_id,
+			"filter": json.dumps([{"operator": "like", "property": "extra_value", "value": extra_value}]),
+		}
 		try:
 			session = get_request_session()
-			resp = session.get(
-				url,
-				params={"extra_value": extra_value, "token": token},
-				cookies={"Token": token},
-				timeout=self._timeout,
-			)
+			resp = session.get(url, params=params, cookies={"Token": token}, timeout=self._timeout)
 			resp.raise_for_status()
 			data = resp.json()
 		except Exception as exc:
 			raise RadiusDeskException(f"RadiusDesk voucher lookup failed: {exc}") from exc
 		if not data.get("success"):
 			return None
-		items = data.get("data") or []
-		# cake4 index responses wrap the rows: {"data": {"data": [...]}}
-		if isinstance(items, dict):
-			items = items.get("data") or []
-		for item in items:
-			if item.get("name") and item.get("id") is not None:
-				return {"id": item.get("id"), "name": item.get("name")}
+		for item in data.get("items") or []:
+			if item.get("extra_value") == extra_value and item.get("name") and item.get("id") is not None:
+				return item
 		return None
+
+	def find_voucher_by_extra_value(self, extra_value: str) -> dict | None:
+		"""Return the voucher {id, name} whose extra_value matches, or None.
+
+		Best-effort duplicate guard: vouchers are created with
+		extra_value=sale.name, so a lookup hit means a previous create
+		succeeded even if its response was lost (ambiguous timeout) and the
+		sale was left Fulfillment Failed with no recorded code."""
+		row = self._voucher_row_by_extra_value(extra_value)
+		if not row:
+			return None
+		return {"id": row.get("id"), "name": row.get("name")}
+
+	def get_voucher_usage(self, extra_value: str) -> dict | None:
+		"""Return {name, status, perc_time_used, perc_data_used} for the voucher
+		created for ``extra_value`` (a Voucher Sale name), or None.
+
+		``status`` is RadiusDesk's new/used/depleted/expired. The percentages
+		are kept up to date by RadiusDesk's cron, and can be None before the
+		first session. The cron can report 100% time used while ``status`` is
+		still "used", so callers should check both."""
+		row = self._voucher_row_by_extra_value(extra_value)
+		if not row:
+			return None
+		return {
+			"name": row.get("name"),
+			"status": row.get("status"),
+			"perc_time_used": row.get("perc_time_used"),
+			"perc_data_used": row.get("perc_data_used"),
+		}
 
 	def create_voucher(self, realm_id, profile_id, never_expire: bool = True, extra_value: str = "") -> dict:
 		url = f"{self._base_url}/vouchers/add.json"

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from unittest.mock import Mock, patch
 
 import frappe
@@ -104,10 +105,16 @@ class TestRadiusDeskConnector(IntegrationTestCase):
 		login_resp.json.return_value = {"success": True, "data": {"token": "tok"}}
 		lookup_resp = Mock()
 		lookup_resp.raise_for_status.return_value = None
-		# cake4 index responses wrap rows: {"data": {"data": [...]}}
+		# VouchersController::index returns rows under "items". The filter is a
+		# substring LIKE, so a longer sale name can come back too: only the
+		# exact extra_value counts.
 		lookup_resp.json.return_value = {
 			"success": True,
-			"data": {"data": [{"id": 55, "name": "ADOPTED-1"}]},
+			"items": [
+				{"id": 54, "name": "WRONG-1", "extra_value": "RD-VS-20260912-000012"},
+				{"id": 55, "name": "ADOPTED-1", "extra_value": "RD-VS-20260912-00001"},
+			],
+			"totalCount": 2,
 		}
 		session.post.return_value = login_resp
 		session.get.return_value = lookup_resp
@@ -119,7 +126,11 @@ class TestRadiusDeskConnector(IntegrationTestCase):
 		lookup_url = session.get.call_args_list[0].args[0]
 		self.assertTrue(lookup_url.endswith("/cake4/rd_cake/vouchers/index.json"))
 		params = session.get.call_args_list[0].kwargs["params"]
-		self.assertEqual(params["extra_value"], "RD-VS-20260912-00001")
+		self.assertEqual(params["cloud_id"], "1")
+		self.assertEqual(
+			json.loads(params["filter"]),
+			[{"operator": "like", "property": "extra_value", "value": "RD-VS-20260912-00001"}],
+		)
 
 	@patch("radius_desk.radius_desk.utils.radiusdesk.get_request_session")
 	def test_find_voucher_by_extra_value_returns_none_when_no_match(self, mock_get_session):
@@ -129,9 +140,57 @@ class TestRadiusDeskConnector(IntegrationTestCase):
 		login_resp.json.return_value = {"success": True, "data": {"token": "tok"}}
 		lookup_resp = Mock()
 		lookup_resp.raise_for_status.return_value = None
-		lookup_resp.json.return_value = {"success": True, "data": {"data": []}}
+		lookup_resp.json.return_value = {"success": True, "items": [], "totalCount": 0}
 		session.post.return_value = login_resp
 		session.get.return_value = lookup_resp
 		mock_get_session.return_value = session
 
 		self.assertIsNone(self.connector.find_voucher_by_extra_value("RD-NOPE"))
+
+	@patch("radius_desk.radius_desk.utils.radiusdesk.get_request_session")
+	def test_find_voucher_ignores_substring_matches(self, mock_get_session):
+		session = Mock()
+		login_resp = Mock()
+		login_resp.raise_for_status.return_value = None
+		login_resp.json.return_value = {"success": True, "data": {"token": "tok"}}
+		lookup_resp = Mock()
+		lookup_resp.raise_for_status.return_value = None
+		lookup_resp.json.return_value = {
+			"success": True,
+			"items": [{"id": 9, "name": "OTHER", "extra_value": "RD-VS-20261129-00046"}],
+		}
+		session.post.return_value = login_resp
+		session.get.return_value = lookup_resp
+		mock_get_session.return_value = session
+
+		self.assertIsNone(self.connector.find_voucher_by_extra_value("RD-VS-20261129-0004"))
+
+	@patch("radius_desk.radius_desk.utils.radiusdesk.get_request_session")
+	def test_get_voucher_usage_returns_status_and_percentages(self, mock_get_session):
+		session = Mock()
+		login_resp = Mock()
+		login_resp.raise_for_status.return_value = None
+		login_resp.json.return_value = {"success": True, "data": {"token": "tok"}}
+		lookup_resp = Mock()
+		lookup_resp.raise_for_status.return_value = None
+		lookup_resp.json.return_value = {
+			"success": True,
+			"items": [
+				{
+					"id": 79,
+					"name": "politeflock",
+					"extra_value": "RD-VS-1",
+					"status": "used",
+					"perc_time_used": 12,
+					"perc_data_used": None,
+				}
+			],
+		}
+		session.post.return_value = login_resp
+		session.get.return_value = lookup_resp
+		mock_get_session.return_value = session
+
+		self.assertEqual(
+			self.connector.get_voucher_usage("RD-VS-1"),
+			{"name": "politeflock", "status": "used", "perc_time_used": 12, "perc_data_used": None},
+		)

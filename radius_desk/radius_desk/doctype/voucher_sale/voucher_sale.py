@@ -6,10 +6,10 @@ import uuid
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, flt
+from frappe.utils import add_days, cint, flt, now_datetime
 from pesepay.templates.pages.pesepay_checkout import make_seamless_payment
 
-from radius_desk.radius_desk.utils.hotspot_embed import ensure_rate_limit
+from radius_desk.radius_desk.utils.hotspot_embed import ensure_rate_limit, normalize_mac, portal_origin
 from radius_desk.radius_desk.utils.pos_infra import get_pesepay_mode_of_payment
 from radius_desk.radius_desk.utils.radiusdesk import RadiusDeskException
 
@@ -579,9 +579,14 @@ def get_voucher_codes_for_invoice(doctype, invoice_name):
 
 
 @frappe.whitelist(allow_guest=True)
-def create_web_checkout(plan, phone_number, payment_method):
+def create_web_checkout(plan, phone_number, payment_method, client_mac=None):
 	"""Create a Web Voucher Sale and initiate payment. Returns a checkout token
-	for the public page to poll with."""
+	for the public page to poll with.
+
+	``client_mac`` is the buyer's hotspot device MAC, passed through from the
+	router login page. It's optional (normal-mode checkout has none), and an
+	invalid value is dropped rather than rejected so it can never block a
+	payment. See get_welcome_back_voucher."""
 	# Abuse controls: the guest API pushes real USSD/app payment prompts to a
 	# phone number — cap per phone (anti-bomb) and per IP (bulk abuse; note
 	# hotspot clients share the cafe NAT so this stays generous). Every attempt
@@ -613,6 +618,7 @@ def create_web_checkout(plan, phone_number, payment_method):
 			"phone_number": phone_number or "",
 			"payment_method": payment_method or "",
 			"checkout_token": uuid.uuid4().hex,
+			"client_mac": normalize_mac(client_mac) or "",
 			"status": "Draft",
 		}
 	).insert(ignore_permissions=True)
@@ -638,6 +644,96 @@ def create_web_checkout(plan, phone_number, payment_method):
 		"reference_number": result.get("reference_number"),
 		"payment_gateway": result.get("payment_gateway"),
 	}
+
+
+# Welcome back: how far back to look for a device's purchase. Matches the
+# longest plan (5 GB / 5 days from first login). Phones auto-login straight
+# after buying, so first login ~= purchase time.
+WELCOME_BACK_DAYS = 5
+WELCOME_BACK_MAC_LIMIT = 20
+WELCOME_BACK_MAC_WINDOW_SECONDS = 600
+_EXHAUSTED_VOUCHER_STATUSES = ("depleted", "expired")
+
+
+def _voucher_exhausted(usage: dict | None) -> bool:
+	if not usage:
+		return False
+	if (usage.get("status") or "").lower() in _EXHAUSTED_VOUCHER_STATUSES:
+		return True
+	return cint(usage.get("perc_time_used")) >= 100 or cint(usage.get("perc_data_used")) >= 100
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET"])
+def get_welcome_back_voucher(mac):
+	"""Return the voucher this hotspot device bought recently, for the login
+	page's "Welcome back" banner.
+
+	Phones auto-login after a web purchase, and the captive-portal window closes
+	before the customer sees the code. When the same device later lands on the
+	login page again (left and came back, idle timeout), the page asks here by
+	the device MAC and offers the code with a Connect button.
+
+	Rules: Completed Web sales from this MAC in the last WELCOME_BACK_DAYS,
+	newest first, skipping any voucher RadiusDesk reports as depleted, expired
+	or 100% used. If RadiusDesk can't be asked, the newest sale is returned
+	anyway; the worst case is a RADIUS reject message on Connect.
+
+	Called cross-origin by the RadiusDesk login page on the droplet, so CORS is
+	allowed for that one origin (Radius Desk Settings > Hotspot Portal Return
+	Prefix). A GET with no custom headers needs no preflight.
+
+	Security trade-off (accepted for a cafe): anyone who knows a device's MAC
+	can read that device's recent code. MACs are only visible on the local
+	network, the code only works on that network, and RADIUS still enforces
+	Simultaneous-Use=1."""
+	origin = portal_origin()
+	if origin:
+		frappe.local.allow_cors = [origin]
+
+	mac = normalize_mac(mac)
+	if not mac:
+		return {"found": False}
+	ensure_rate_limit(f"welcome-back:mac:{mac}", WELCOME_BACK_MAC_LIMIT, WELCOME_BACK_MAC_WINDOW_SECONDS)
+	# Every cafe device shares the NAT's public IP, so this only stops bulk
+	# scraping from elsewhere.
+	ensure_rate_limit(f"welcome-back:ip:{_client_ip()}", 600, 3600)
+
+	sales = frappe.get_all(
+		"Voucher Sale",
+		filters={
+			"client_mac": mac,
+			"sale_source": "Web",
+			"status": "Completed",
+			"voucher_code": ["is", "set"],
+			"creation": [">=", add_days(now_datetime(), -WELCOME_BACK_DAYS)],
+		},
+		fields=["name", "voucher_code", "plan"],
+		order_by="creation desc",
+		limit=5,
+	)
+	if not sales:
+		return {"found": False}
+
+	connector = None
+	try:
+		connector = _get_connector(_get_settings())
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "RadiusDesk welcome back: settings")
+
+	for sale in sales:
+		if connector is not None:
+			try:
+				if _voucher_exhausted(connector.get_voucher_usage(sale.name)):
+					continue
+			except Exception:
+				# RadiusDesk unreachable: offer the code anyway (best effort).
+				frappe.log_error(frappe.get_traceback(), "RadiusDesk welcome back: usage lookup")
+		return {
+			"found": True,
+			"voucher_code": sale.voucher_code,
+			"plan": frappe.db.get_value("Voucher Plan", sale.plan, "plan_name") or sale.plan,
+		}
+	return {"found": False}
 
 
 @frappe.whitelist(allow_guest=True)

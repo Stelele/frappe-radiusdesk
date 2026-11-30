@@ -381,6 +381,134 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		sale = frappe.get_doc("Voucher Sale", {"phone_number": "0775556666"})
 		self.assertEqual(sale.status, "Payment Failed")
 
+	def test_create_web_checkout_stores_normalized_client_mac(self):
+		with patch(
+			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
+		) as mock_ms, patch(
+			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._validate_pesepay_combo"
+		):
+			mock_ms.return_value = None
+			frappe.response["message"] = {"success": True, "merchant_reference": "PES-M1"}
+			ok = vs.create_web_checkout(self.plan.name, "0771230001", "EcoCash", client_mac="3e-37-08-80-94-3c")
+			frappe.response["message"] = {"success": True, "merchant_reference": "PES-M2"}
+			bad = vs.create_web_checkout(self.plan.name, "0771230002", "EcoCash", client_mac="not-a-mac")
+
+		self.assertEqual(
+			frappe.db.get_value("Voucher Sale", {"checkout_token": ok["checkout_token"]}, "client_mac"),
+			"3E:37:08:80:94:3C",
+		)
+		self.assertFalse(frappe.db.get_value("Voucher Sale", {"checkout_token": bad["checkout_token"]}, "client_mac"))
+
+	@staticmethod
+	def _random_mac():
+		# Unique per run: some code paths commit, so the test DB keeps sales
+		# from earlier runs.
+		h = uuid.uuid4().hex[:10].upper()
+		return "02:" + ":".join(h[i : i + 2] for i in range(0, 10, 2))
+
+	def _make_completed_web_sale(self, mac, code, days_ago=0, status="Completed", source="Web"):
+		sale = frappe.get_doc(
+			{
+				"doctype": "Voucher Sale",
+				"plan": self.plan.name,
+				"amount": 10,
+				"currency": "INR",
+				"sale_source": source,
+				"checkout_token": uuid.uuid4().hex,
+				"client_mac": mac,
+				"status": status,
+				"voucher_code": code,
+			}
+		).insert(ignore_permissions=True)
+		if days_ago:
+			frappe.db.set_value(
+				"Voucher Sale",
+				sale.name,
+				"creation",
+				frappe.utils.add_days(frappe.utils.now_datetime(), -days_ago),
+				update_modified=False,
+			)
+		return sale
+
+	def _welcome_back(self, mac, usage=None, usage_error=None):
+		frappe.cache().delete_keys("rd-rate-limit:*")
+		with (
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_settings"),
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn,
+		):
+			if usage_error:
+				mock_conn.return_value.get_voucher_usage.side_effect = usage_error
+			else:
+				mock_conn.return_value.get_voucher_usage.side_effect = lambda name: (usage or {}).get(name)
+			original_user = frappe.session.user
+			frappe.set_user("Guest")
+			try:
+				return vs.get_welcome_back_voucher(mac)
+			finally:
+				frappe.set_user(original_user)
+
+	def test_welcome_back_returns_newest_live_voucher_for_device(self):
+		mac = self._random_mac()
+		self._make_completed_web_sale(mac, "OLDER-1", days_ago=2)
+		self._make_completed_web_sale(mac, "NEWER-1", days_ago=1)
+		self._make_completed_web_sale(self._random_mac(), "OTHER-DEVICE")
+
+		res = self._welcome_back(mac.lower().replace(":", "-"))
+
+		self.assertEqual(res["found"], True)
+		self.assertEqual(res["voucher_code"], "NEWER-1")
+		self.assertEqual(res["plan"], self.plan.plan_name)
+
+	def test_welcome_back_skips_exhausted_vouchers(self):
+		mac = self._random_mac()
+		older = self._make_completed_web_sale(mac, "STILL-GOOD", days_ago=2)
+		newer = self._make_completed_web_sale(mac, "USED-UP", days_ago=1)
+
+		res = self._welcome_back(
+			mac,
+			usage={
+				newer.name: {"status": "used", "perc_time_used": 100, "perc_data_used": None},
+				older.name: {"status": "used", "perc_time_used": 40, "perc_data_used": None},
+			},
+		)
+		self.assertEqual(res["voucher_code"], "STILL-GOOD")
+
+		for status in ("depleted", "expired"):
+			res = self._welcome_back(
+				mac,
+				usage={
+					newer.name: {"status": status},
+					older.name: {"status": "used", "perc_data_used": 100},
+				},
+			)
+			self.assertEqual(res, {"found": False}, status)
+
+	def test_welcome_back_ignores_old_unpaid_and_pos_sales(self):
+		mac = self._random_mac()
+		self._make_completed_web_sale(mac, "TOO-OLD", days_ago=vs.WELCOME_BACK_DAYS + 1)
+		self._make_completed_web_sale(mac, "", status="Payment Pending")
+		self._make_completed_web_sale(mac, "FAILED-1", status="Fulfillment Failed")
+		self._make_completed_web_sale(mac, "POS-1", source="POS")
+
+		self.assertEqual(self._welcome_back(mac), {"found": False})
+
+	def test_welcome_back_offers_code_when_radiusdesk_unreachable(self):
+		mac = self._random_mac()
+		self._make_completed_web_sale(mac, "BEST-EFFORT")
+
+		res = self._welcome_back(mac, usage_error=RadiusDeskException("down"))
+		self.assertEqual(res["voucher_code"], "BEST-EFFORT")
+
+	def test_welcome_back_rejects_bad_mac_and_rate_limits(self):
+		self.assertEqual(self._welcome_back("<script>"), {"found": False})
+
+		frappe.cache().delete_keys("rd-rate-limit:*")
+		mac = self._random_mac()
+		for _ in range(vs.WELCOME_BACK_MAC_LIMIT):
+			vs.get_welcome_back_voucher(mac)
+		with self.assertRaises(frappe.exceptions.TooManyRequestsError):
+			vs.get_welcome_back_voucher(mac)
+
 	def test_status_endpoint_returns_code_only_when_completed(self):
 		sale = self._make_sale()
 		res = vs.get_voucher_sale_status("tok0001")

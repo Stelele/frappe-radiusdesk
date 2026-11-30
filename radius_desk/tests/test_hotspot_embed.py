@@ -3,7 +3,7 @@ import uuid
 import frappe
 from frappe.tests import IntegrationTestCase
 
-from radius_desk.radius_desk.utils.hotspot_embed import ensure_rate_limit, validate_hotspot_url
+from radius_desk.radius_desk.utils.hotspot_embed import ensure_rate_limit, normalize_mac, validate_hotspot_url
 
 
 class TestValidateHotspotUrl(IntegrationTestCase):
@@ -149,3 +149,21 @@ class TestEnsureRateLimit(IntegrationTestCase):
 			ensure_rate_limit(key, limit=3, window_seconds=60)
 		with self.assertRaises(frappe.exceptions.TooManyRequestsError):
 			ensure_rate_limit(key, limit=3, window_seconds=60)
+
+
+class TestNormalizeMac(IntegrationTestCase):
+	def test_accepts_common_spellings(self):
+		for raw in (
+			"3E:37:08:80:94:3C",
+			"3e:37:08:80:94:3c",
+			"3E-37-08-80-94-3C",
+			"3e37.0880.943c",
+			"3E3708 80943C".replace(" ", ""),
+			"  3E:37:08:80:94:3C  ",
+		):
+			self.assertEqual(normalize_mac(raw), "3E:37:08:80:94:3C", raw)
+
+	def test_rejects_wrong_length_and_junk(self):
+		for raw in (None, "", "3E:37:08:80:94", "3E:37:08:80:94:3C:00", "zz:37:08:80:94:3c",
+			"3E:37:08:80:94:3C<script>", "3E%3A37%3A08%3A80%3A94%3A3C"):
+			self.assertIsNone(normalize_mac(raw), raw)
