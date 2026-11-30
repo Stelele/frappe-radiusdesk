@@ -31,7 +31,10 @@ class VoucherSale(Document):
 		try:
 			_lock_sale(self)
 		except VoucherSaleBusyError:
-			return  # another request is fulfilling this sale right now
+			# Another request is fulfilling this sale right now. Leave a trace so
+			# a skipped webhook can be correlated if that request then fails.
+			frappe.logger("radius_desk").info(f"Voucher Sale {self.name} busy; skipped on_payment_authorized")
+			return
 		if self.status in SUCCESS_STATUSES:
 			return
 		self.db_set("status", "Payment Confirmed", update_modified=True)
@@ -87,8 +90,11 @@ def _lock_sale(sale: "VoucherSale") -> "VoucherSale":
 				"Voucher Sale {0} is being processed by another request. Please retry in a few seconds."
 			).format(sale.name)
 		) from exc
-	if fresh:
-		sale.update(fresh)
+	if not fresh:
+		# Deleted since it was loaded: never write fulfillment state into a
+		# stale in-memory copy of a sale that no longer exists.
+		raise frappe.DoesNotExistError(_("Voucher Sale {0} no longer exists.").format(sale.name))
+	sale.update(fresh)
 	return sale
 
 
