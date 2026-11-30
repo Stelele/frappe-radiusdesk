@@ -137,9 +137,7 @@ class TestFulfillmentRetry(AccountsTestMixin, IntegrationTestCase):
 		name = self._make_failed_sale()
 		with (
 			patch.object(fr_retry, "BATCH_LIMIT", 1),
-			patch(
-				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector"
-			) as mock_conn,
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn,
 		):
 			mock_conn.return_value.create_voucher.return_value = {"id": 77, "name": "RETRY-OK"}
 			fr_retry.retry_fulfillment_failed_sales()
@@ -152,9 +150,7 @@ class TestFulfillmentRetry(AccountsTestMixin, IntegrationTestCase):
 		frappe.cache().delete(frappe.cache().make_key("rd-fulfillment-notify"))
 		with (
 			patch.object(fr_retry, "BATCH_LIMIT", 1),
-			patch(
-				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector"
-			) as mock_conn,
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn,
 			patch("frappe.sendmail") as mock_send,
 		):
 			mock_conn.return_value.create_voucher.side_effect = Exception("still down")
@@ -176,23 +172,58 @@ class TestFulfillmentRetry(AccountsTestMixin, IntegrationTestCase):
 		self.assertEqual(sale.status, "Fulfillment Failed")
 
 	def test_fresh_failure_is_not_picked_up(self):
+		"""A sale that failed moments ago is left to the webhook / guest poll:
+		the job's staleness cutoff must exclude it.
+
+		Checks the job's own selection instead of running a batch: the test DB
+		carries committed Fulfillment Failed rows from earlier runs, and
+		``frappe.get_all(limit=0)`` means *no* limit, so the old
+		``BATCH_LIMIT = 0`` version retried every one of them."""
 		name = self._make_failed_sale(minutes_old=0)
 		# `_make_failed_sale` backdates to 2000-01-01 for the oldest-first batch
 		# tests; this test needs a genuinely fresh row, so pin `modified` to now.
 		frappe.db.set_value("Voucher Sale", name, "modified", now_datetime(), update_modified=False)
 		frappe.db.commit()
+
+		selected = []
+		real_get_all = frappe.get_all
+
+		def capture_selection(*args, **kwargs):
+			selected.extend(real_get_all(*args, **kwargs))
+			return []  # process nothing: other rows in the DB stay untouched
+
 		with (
-			patch(
-				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector"
-			) as mock_conn,
-			patch.object(fr_retry, "NOTIFY_AFTER_MINUTES", 100000),
-			patch.object(fr_retry, "BATCH_LIMIT", 0),
+			# Large enough that only the cutoff, not the batch size, can exclude the sale.
+			patch.object(fr_retry, "BATCH_LIMIT", 100000),
+			patch.object(fr_retry.frappe, "get_all", side_effect=capture_selection),
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn,
 		):
 			fr_retry.retry_fulfillment_failed_sales()
+
+		self.assertNotIn(name, selected)
 		self.assertEqual(mock_conn.return_value.create_voucher.call_count, 0)
 		sale = frappe.get_doc("Voucher Sale", name)
 		self.assertEqual(sale.status, "Fulfillment Failed")
 		self.assertEqual(sale.radius_error, "boom")
+
+	def test_stale_failure_is_selected(self):
+		"""Counterpart of the fresh-failure test: the same selection does pick
+		up a sale that has been failed past the cutoff."""
+		name = self._make_failed_sale()
+		selected = []
+		real_get_all = frappe.get_all
+
+		def capture_selection(*args, **kwargs):
+			selected.extend(real_get_all(*args, **kwargs))
+			return []
+
+		with (
+			patch.object(fr_retry, "BATCH_LIMIT", 100000),
+			patch.object(fr_retry.frappe, "get_all", side_effect=capture_selection),
+		):
+			fr_retry.retry_fulfillment_failed_sales()
+
+		self.assertIn(name, selected)
 
 	def test_ambiguous_remote_failure_adopts_existing_voucher(self):
 		"""If RadiusDesk created the voucher but the response was lost (timeout
@@ -202,9 +233,7 @@ class TestFulfillmentRetry(AccountsTestMixin, IntegrationTestCase):
 		name = self._make_failed_sale()
 		with (
 			patch.object(fr_retry, "BATCH_LIMIT", 1),
-			patch(
-				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector"
-			) as mock_conn,
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn,
 		):
 			mock_conn.return_value.find_voucher_by_extra_value.return_value = {
 				"id": 55,
@@ -227,9 +256,7 @@ class TestFulfillmentRetry(AccountsTestMixin, IntegrationTestCase):
 
 		with (
 			patch.object(fr_retry, "BATCH_LIMIT", 1),
-			patch(
-				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector"
-			) as mock_conn,
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn,
 			patch(
 				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._create_pos_invoice",
 				side_effect=Exception("invoice boom"),
@@ -244,14 +271,10 @@ class TestFulfillmentRetry(AccountsTestMixin, IntegrationTestCase):
 
 		# Make it stale again, older than the real backlog so oldest-first picks
 		# this row, and retry — it must resume, not re-create the voucher.
-		frappe.db.set_value(
-			"Voucher Sale", name, "modified", "2000-01-01 00:00:00", update_modified=False
-		)
+		frappe.db.set_value("Voucher Sale", name, "modified", "2000-01-01 00:00:00", update_modified=False)
 		with (
 			patch.object(fr_retry, "BATCH_LIMIT", 1),
-			patch(
-				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector"
-			) as mock_conn2,
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn2,
 			patch(
 				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._create_pos_invoice",
 				side_effect=Exception("invoice boom again"),
