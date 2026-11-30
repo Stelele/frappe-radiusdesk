@@ -80,7 +80,11 @@ def ensure_system_user():
 		for ptype, value in perms.items():
 			_grant(doctype, ptype, value)
 
-	frappe.db.commit()
+	# No commit here: this runs mid-fulfillment (just before the voucher's POS
+	# Invoice is inserted), and a commit there released the Voucher Sale lock
+	# and let an overlapping request create a second invoice
+	# (RD-VS-20261130-00060). The caller's transaction carries these writes;
+	# after_migrate commits on its own.
 
 
 def _grant(doctype: str, ptype: str, value: int):

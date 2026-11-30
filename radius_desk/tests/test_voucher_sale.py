@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 import uuid
 from unittest.mock import patch
 
@@ -898,6 +900,215 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		self.assertEqual(sale.status, "Completed")
 		self.assertEqual(sale.voucher_code, f"GUEST-{suffix}")
 		self.assertEqual(frappe.db.get_value("Integration Request", ref, "status"), "Completed")
+
+	def test_overlapping_guest_polls_create_one_invoice(self):
+		"""Two checkout polls that both see PesaPay SUCCESS for the same sale
+		must fulfil it once.
+
+		Production 2026-11-30: RD-VS-20261130-00060 got two POS invoices created
+		0.6 ms apart, because two overlapping guest polls both passed the
+		"Payment Confirmed" check. Runs both polls on their own DB connections at
+		the same moment, with MariaDB snapshot isolation off (older servers, where
+		the duplicate happened) and on (11.6+ default)."""
+		for snapshot_isolation in ("OFF", "ON"):
+			with self.subTest(innodb_snapshot_isolation=snapshot_isolation):
+				self._race_two_guest_polls(snapshot_isolation)
+
+	def _race_two_guest_polls(self, snapshot_isolation):
+		suffix = uuid.uuid4().hex[:8]
+		token = f"tok-race-{suffix}"
+		sale = frappe.get_doc(
+			{
+				"doctype": "Voucher Sale",
+				"plan": self.plan.name,
+				"amount": 10,
+				"currency": "INR",
+				"sale_source": "Web",
+				"status": "Payment Pending",
+				"merchant_reference": f"PES-RACE-{suffix.upper()}",
+				"poll_url": "https://poll.example.com",
+				"payment_gateway": "Pesepay-Test Gateway",
+				"checkout_token": token,
+			}
+		).insert(ignore_permissions=True)
+		# The polls run on their own connections, so fixtures must be committed.
+		frappe.db.commit()
+		self.addCleanup(frappe.db.commit)
+		self.addCleanup(frappe.delete_doc, "Voucher Sale", sale.name, force=True)
+
+		site = frappe.local.site
+		start = threading.Barrier(2)
+		results = []
+		invoice_calls = []
+
+		def slow_invoice(sale_doc, plan, settings):
+			# The real invoice step calls ensure_system_user() first; it used to
+			# COMMIT, which released the sale lock mid-fulfillment in production.
+			from radius_desk.radius_desk.utils.system_user import ensure_system_user
+
+			ensure_system_user()
+			invoice_calls.append(sale_doc.name)
+			time.sleep(0.5)  # widen the window, like a real invoice submit
+			return f"INV-RACE-{suffix}-{len(invoice_calls)}", "POS Invoice"
+
+		def poll():
+			frappe.init(site=site)
+			frappe.connect()
+			try:
+				has_setting = frappe.db.sql("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'")
+				if has_setting:
+					frappe.db.sql(f"SET SESSION innodb_snapshot_isolation = {snapshot_isolation}")
+				elif snapshot_isolation == "ON":
+					results.append("skip")
+					return
+				frappe.set_user("Guest")
+				# Like a real poll, read the sale before the race window opens.
+				frappe.get_doc("Voucher Sale", sale.name, ignore_permissions=True)
+				start.wait()
+				results.append(vs.confirm_voucher_web_checkout(token))
+				frappe.db.commit()
+			except Exception as exc:
+				frappe.db.rollback()
+				results.append(exc)
+			finally:
+				frappe.destroy()
+
+		with (
+			patch(
+				"pesepay.pesepay.doctype.pesepay_settings.pesepay_settings.poll_payment_status",
+				return_value={"transactionStatus": "SUCCESS"},
+			),
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._should_poll_pesepay",
+				return_value=True,
+			),
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._mark_integration_request_completed"
+			),
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._create_pos_invoice",
+				side_effect=slow_invoice,
+			),
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn,
+		):
+			mock_conn.return_value.find_voucher_by_extra_value.return_value = None
+			mock_conn.return_value.create_voucher.return_value = {"id": 99, "name": f"RACE-{suffix}"}
+			threads = [threading.Thread(target=poll) for _ in range(2)]
+			for t in threads:
+				t.start()
+			for t in threads:
+				t.join(timeout=60)
+
+		if "skip" in results:
+			return  # this MariaDB has no snapshot-isolation setting
+		errors = [r for r in results if isinstance(r, Exception)]
+		self.assertEqual(errors, [], "a poll raised instead of backing off")
+		self.assertEqual(len(invoice_calls), 1, "both polls created an invoice")
+		# The winner completes the sale. The loser backs off without waiting
+		# (NOWAIT) and reports whatever was committed at that moment; the page
+		# simply polls again.
+		statuses = sorted(r["status"] for r in results)
+		self.assertIn("Completed", statuses)
+		self.assertTrue(
+			set(statuses) <= {"Completed", "Payment Pending", "Payment Confirmed", "Voucher Created"},
+			statuses,
+		)
+		frappe.db.rollback()  # fresh snapshot to see the threads' commits
+		self.assertEqual(
+			frappe.db.get_value("Voucher Sale", sale.name, ["status", "invoice_name"]),
+			("Completed", f"INV-RACE-{suffix}-1"),
+		)
+
+	def _hold_sale_row(self, sale_name):
+		"""Lock the sale row from another connection until the returned release()
+		is called, like an in-flight fulfillment in another request."""
+		site = frappe.local.site
+		locked, release = threading.Event(), threading.Event()
+
+		def holder():
+			frappe.init(site=site)
+			frappe.connect()
+			try:
+				frappe.db.sql("SELECT name FROM `tabVoucher Sale` WHERE name=%s FOR UPDATE", sale_name)
+				locked.set()
+				release.wait(30)
+				frappe.db.rollback()
+			finally:
+				frappe.destroy()
+
+		thread = threading.Thread(target=holder)
+		thread.start()
+		self.assertTrue(locked.wait(10), "holder never took the lock")
+
+		def done():
+			release.set()
+			thread.join(30)
+
+		self.addCleanup(done)
+		return done
+
+	def test_busy_sale_backs_off_without_waiting(self):
+		"""A sale locked by another request must make fulfillment back off
+		immediately (NOWAIT), not hold a connection and worker for MariaDB's 50 s
+		lock wait (the pos_expenses 2026-11-19 connection pile-up)."""
+		sale = self._make_sale()
+		sale.db_set("status", "Payment Confirmed")
+		frappe.db.commit()
+		self.addCleanup(frappe.db.commit)
+		self.addCleanup(frappe.delete_doc, "Voucher Sale", sale.name, force=True)
+		release = self._hold_sale_row(sale.name)
+
+		with patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn:
+			started = time.monotonic()
+			with self.assertRaises(vs.VoucherSaleBusyError):
+				vs.fulfill_voucher_sale(sale.name)
+			waited = time.monotonic() - started
+		release()
+
+		self.assertLess(waited, 2, "fulfillment waited on the lock instead of backing off")
+		mock_conn.return_value.create_voucher.assert_not_called()
+
+	def test_guest_poll_reports_status_when_sale_is_busy(self):
+		suffix = uuid.uuid4().hex[:8]
+		token = f"tok-busy-{suffix}"
+		sale = self._make_sale()
+		sale.db_set(
+			{
+				"status": "Payment Pending",
+				"merchant_reference": f"PES-BUSY-{suffix.upper()}",
+				"poll_url": "https://poll.example.com",
+				"checkout_token": token,
+			}
+		)
+		frappe.db.commit()
+		self.addCleanup(frappe.db.commit)
+		self.addCleanup(frappe.delete_doc, "Voucher Sale", sale.name, force=True)
+		release = self._hold_sale_row(sale.name)
+		errors_before = frappe.db.count("Error Log")
+
+		with (
+			patch(
+				"pesepay.pesepay.doctype.pesepay_settings.pesepay_settings.poll_payment_status",
+				return_value={"transactionStatus": "SUCCESS"},
+			),
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._should_poll_pesepay",
+				return_value=True,
+			),
+		):
+			result = vs.confirm_voucher_web_checkout(token)
+		release()
+
+		self.assertEqual(result, {"status": "Payment Pending"})
+		self.assertEqual(frappe.db.count("Error Log"), errors_before, "a busy sale is not an error")
+
+	def test_ensure_system_user_does_not_commit(self):
+		"""It runs mid-fulfillment; a commit there releases the sale lock."""
+		from radius_desk.radius_desk.utils.system_user import ensure_system_user
+
+		with patch.object(frappe.db, "commit") as commit:
+			ensure_system_user()
+		commit.assert_not_called()
 
 	def test_confirm_rejects_integration_request_of_another_sale(self):
 		"""The confirmation only completes the Pesepay IR that belongs to the

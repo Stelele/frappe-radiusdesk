@@ -15,7 +15,11 @@ def retry_fulfillment_failed_sales():
 	"""Scheduled safety net: re-run fulfillment for stale Fulfillment Failed
 	sales (money was taken, voucher missing) and email System Managers about
 	anything still failing. Individual failures never abort the batch."""
-	from radius_desk.radius_desk.doctype.voucher_sale.voucher_sale import fulfill_voucher_sale
+	from radius_desk.radius_desk.doctype.voucher_sale.voucher_sale import (
+		VoucherSaleBusyError,
+		_lock_sale,
+		fulfill_voucher_sale,
+	)
 
 	# Failed retries bump `modified` (persisted), so stuck sales rotate out of
 	# the staleness window instead of crowding the batch forever.
@@ -31,11 +35,19 @@ def retry_fulfillment_failed_sales():
 	still_failed = []
 	for name in names:
 		try:
-			sale = frappe.get_doc("Voucher Sale", name)
+			# Lock before the first write: a guest poll or the webhook may be
+			# fulfilling this sale right now (raises VoucherSaleBusyError).
+			sale = _lock_sale(frappe.get_doc("Voucher Sale", name))
+			if sale.status != "Fulfillment Failed":
+				frappe.db.rollback()
+				continue  # fixed by another request since the batch was selected
 			sale.db_set("status", "Payment Confirmed", update_modified=True)
 			sale.db_set("radius_error", "", update_modified=True)
 			fulfill_voucher_sale(name)
 			frappe.db.commit()
+		except VoucherSaleBusyError:
+			# A guest poll or the webhook is fulfilling it right now; not a failure.
+			frappe.db.rollback()
 		except Exception:
 			frappe.log_error(frappe.get_traceback(), f"radius_desk fulfillment retry failed: {name}")
 			frappe.db.rollback()
