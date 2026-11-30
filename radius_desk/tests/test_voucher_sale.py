@@ -320,10 +320,11 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		).insert(ignore_permissions=True)
 
 	def test_create_web_checkout_initiates_payment(self):
-		with patch(
-			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
-		) as mock_ms, patch(
-			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._validate_pesepay_combo"
+		with (
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
+			) as mock_ms,
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._validate_pesepay_combo"),
 		):
 			mock_ms.return_value = None
 			frappe.response["message"] = {
@@ -347,10 +348,11 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		original_user = frappe.session.user
 		frappe.set_user("Guest")
 		try:
-			with patch(
-				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
-			) as mock_ms, patch(
-				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._validate_pesepay_combo"
+			with (
+				patch(
+					"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
+				) as mock_ms,
+				patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._validate_pesepay_combo"),
 			):
 				mock_ms.return_value = None
 				frappe.response["message"] = {
@@ -382,14 +384,17 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		self.assertEqual(sale.status, "Payment Failed")
 
 	def test_create_web_checkout_stores_normalized_client_mac(self):
-		with patch(
-			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
-		) as mock_ms, patch(
-			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._validate_pesepay_combo"
+		with (
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
+			) as mock_ms,
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._validate_pesepay_combo"),
 		):
 			mock_ms.return_value = None
 			frappe.response["message"] = {"success": True, "merchant_reference": "PES-M1"}
-			ok = vs.create_web_checkout(self.plan.name, "0771230001", "EcoCash", client_mac="3e-37-08-80-94-3c")
+			ok = vs.create_web_checkout(
+				self.plan.name, "0771230001", "EcoCash", client_mac="3e-37-08-80-94-3c"
+			)
 			frappe.response["message"] = {"success": True, "merchant_reference": "PES-M2"}
 			bad = vs.create_web_checkout(self.plan.name, "0771230002", "EcoCash", client_mac="not-a-mac")
 
@@ -397,7 +402,9 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 			frappe.db.get_value("Voucher Sale", {"checkout_token": ok["checkout_token"]}, "client_mac"),
 			"3E:37:08:80:94:3C",
 		)
-		self.assertFalse(frappe.db.get_value("Voucher Sale", {"checkout_token": bad["checkout_token"]}, "client_mac"))
+		self.assertFalse(
+			frappe.db.get_value("Voucher Sale", {"checkout_token": bad["checkout_token"]}, "client_mac")
+		)
 
 	@staticmethod
 	def _random_mac():
@@ -607,7 +614,9 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		self.assertEqual(sale.currency, "INR")
 
 		with (
-			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment") as mock_pay,
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
+			) as mock_pay,
 			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.get_pesepay_mode_of_payment"),
 		):
 			with self.assertRaisesRegex(frappe.ValidationError, "does not support"):
@@ -624,7 +633,9 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		payment_method is rejected by the DocType's Select options before any
 		gateway call (belt-and-braces behind the combo check)."""
 		with (
-			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment") as mock_pay,
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
+			) as mock_pay,
 			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.get_pesepay_mode_of_payment"),
 		):
 			with self.assertRaisesRegex(frappe.ValidationError, "cannot be"):
@@ -688,16 +699,12 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		"""Submitting a Sales Invoice containing the voucher item must
 		auto-create (and fulfill) a Voucher Sale and stamp the code back."""
 		self._clear_wifi_item_prices()
-		with patch(
-			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector"
-		) as mock_conn:
+		with patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn:
 			mock_conn.return_value.create_voucher.return_value = {"id": 9, "name": "AUTO-1"}
 			inv = self._make_sales_invoice()
 			inv.submit()
 
-		sale = frappe.get_doc(
-			"Voucher Sale", {"invoice_doctype": "Sales Invoice", "invoice_name": inv.name}
-		)
+		sale = frappe.get_doc("Voucher Sale", {"invoice_doctype": "Sales Invoice", "invoice_name": inv.name})
 		self.assertEqual(sale.status, "Completed")
 		self.assertEqual(sale.amount, 10)
 		self.assertEqual(sale.sale_source, "Sales")
@@ -710,9 +717,7 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 		10+ seconds later -- the Draft sale must exist at submit time, and the
 		job (enqueued after commit) only fulfills it."""
 		self._clear_wifi_item_prices()
-		with patch(
-			"radius_desk.radius_desk.utils.voucher_automation.frappe.enqueue"
-		) as mock_enqueue:
+		with patch("radius_desk.radius_desk.utils.voucher_automation.frappe.enqueue") as mock_enqueue:
 			inv = self._make_sales_invoice()
 			inv.submit()
 
@@ -726,9 +731,7 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 
 		from radius_desk.radius_desk.utils.voucher_automation import process_invoice_vouchers
 
-		with patch(
-			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector"
-		) as mock_conn:
+		with patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn:
 			mock_conn.return_value.create_voucher.return_value = {"id": 92, "name": "AUTO-LATE"}
 			process_invoice_vouchers("Sales Invoice", inv.name)
 
@@ -739,9 +742,7 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 
 	def test_auto_voucher_is_idempotent(self):
 		"""Re-submitting (or any second pass) must not create a second sale."""
-		with patch(
-			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector"
-		) as mock_conn:
+		with patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._get_connector") as mock_conn:
 			mock_conn.return_value.create_voucher.return_value = {"id": 91, "name": "AUTO-2"}
 			inv = self._make_sales_invoice()
 			inv.submit()
@@ -768,10 +769,11 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 	def test_create_web_checkout_rejects_pesepay_redirect_url(self):
 		"""PesaPay seamless must never return a redirect for embed buyers —
 		pre-auth hotspot clients can't reach PesaPay (outside the walled garden)."""
-		with patch(
-			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
-		) as mock_ms, patch(
-			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._validate_pesepay_combo"
+		with (
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
+			) as mock_ms,
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._validate_pesepay_combo"),
 		):
 			mock_ms.return_value = None
 			frappe.response["message"] = {
@@ -803,13 +805,15 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 
 	def test_create_web_checkout_rate_limits_per_phone(self):
 		suffix = uuid.uuid4().hex[:6]
-		with patch(
-			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
-		) as mock_ms, patch(
-			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._validate_pesepay_combo"
-		), patch(
-			"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._client_ip",
-			return_value="10.99.99.99",
+		with (
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.make_seamless_payment"
+			) as mock_ms,
+			patch("radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._validate_pesepay_combo"),
+			patch(
+				"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale._client_ip",
+				return_value="10.99.99.99",
+			),
 		):
 			mock_ms.return_value = None
 			frappe.response["message"] = {

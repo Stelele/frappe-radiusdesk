@@ -32,9 +32,7 @@ SHARED_RECORD_FIELDS = (
 )
 
 # Singletons mutated anywhere in the fixture chain: (doctype, field)
-SINGLETON_FIELDS = (
-	("System Settings", "time_zone"),
-)
+SINGLETON_FIELDS = (("System Settings", "time_zone"),)
 
 
 def guard_shared_configuration(testcase) -> None:

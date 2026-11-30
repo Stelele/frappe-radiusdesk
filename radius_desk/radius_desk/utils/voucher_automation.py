@@ -146,16 +146,12 @@ def _create_draft_sales(doc) -> list[str]:
 			if not price:
 				frappe.log_error(
 					"No price found for Voucher Plan {0} (item {1}). "
-					"Set an Item Price in the Radius Desk selling price list.".format(
-						plan.name, plan.item
-					),
+					"Set an Item Price in the Radius Desk selling price list.".format(plan.name, plan.item),
 					"RadiusDesk auto voucher",
 				)
 				continue
 			phone = (
-				doc.get("contact_mobile")
-				or frappe.db.get_value("Customer", doc.customer, "mobile_no")
-				or ""
+				doc.get("contact_mobile") or frappe.db.get_value("Customer", doc.customer, "mobile_no") or ""
 			)
 			sale = frappe.get_doc(
 				{

@@ -62,38 +62,29 @@ class TestValidateHotspotUrl(IntegrationTestCase):
 		query string intact (the login page needs its params)."""
 		prefix = "https://radius.giftmugweni.com/login/"
 		url = (
-			"https://radius.giftmugweni.com/login/njeremoto/index.html"
-			"?nasid=njeremoto-cafe-01&type=mikrotik"
+			"https://radius.giftmugweni.com/login/njeremoto/index.html?nasid=njeremoto-cafe-01&type=mikrotik"
 		)
 		self.assertEqual(validate_hotspot_url(url, return_prefix=prefix), url)
 
 	def test_portal_return_prefix_rejects_wrong_host_scheme_path(self):
 		prefix = "https://radius.giftmugweni.com/login/"
+		self.assertIsNone(validate_hotspot_url("https://evil.com/login/njeremoto/", return_prefix=prefix))
 		self.assertIsNone(
-			validate_hotspot_url("https://evil.com/login/njeremoto/", return_prefix=prefix)
+			validate_hotspot_url("http://radius.giftmugweni.com/login/njeremoto/", return_prefix=prefix)
+		)
+		self.assertIsNone(
+			validate_hotspot_url("https://radius.giftmugweni.com/other/page", return_prefix=prefix)
 		)
 		self.assertIsNone(
 			validate_hotspot_url(
-				"http://radius.giftmugweni.com/login/njeremoto/", return_prefix=prefix
-			)
-		)
-		self.assertIsNone(
-			validate_hotspot_url(
-				"https://radius.giftmugweni.com/other/page", return_prefix=prefix
-			)
-		)
-		self.assertIsNone(
-			validate_hotspot_url(
-				"https://radius.giftmugweni.com/login/\"><script>alert(1)</script>",
+				'https://radius.giftmugweni.com/login/"><script>alert(1)</script>',
 				return_prefix=prefix,
 			)
 		)
 
 	def test_portal_return_absent_keeps_old_behavior(self):
 		# droplet hostname URLs still rejected without the prefix (fail closed)
-		self.assertIsNone(
-			validate_hotspot_url("https://radius.giftmugweni.com/login/njeremoto/")
-		)
+		self.assertIsNone(validate_hotspot_url("https://radius.giftmugweni.com/login/njeremoto/"))
 		# router URLs unaffected by the prefix
 		self.assertEqual(
 			validate_hotspot_url(
@@ -106,20 +97,14 @@ class TestValidateHotspotUrl(IntegrationTestCase):
 	def test_portal_return_rejects_non_numeric_port_without_raising(self):
 		prefix = "https://radius.giftmugweni.com/login/"
 		self.assertIsNone(
-			validate_hotspot_url(
-				"https://radius.giftmugweni.com:abc/login/njeremoto/", return_prefix=prefix
-			)
+			validate_hotspot_url("https://radius.giftmugweni.com:abc/login/njeremoto/", return_prefix=prefix)
 		)
 
 	def test_misconfigured_prefix_fails_closed(self):
 		self.assertIsNone(
-			validate_hotspot_url(
-				"https://radius.giftmugweni.com/login/x", return_prefix="https://evil.com/"
-			)
+			validate_hotspot_url("https://radius.giftmugweni.com/login/x", return_prefix="https://evil.com/")
 		)
-		self.assertIsNone(
-			validate_hotspot_url("https://radius.giftmugweni.com/login/x", return_prefix="")
-		)
+		self.assertIsNone(validate_hotspot_url("https://radius.giftmugweni.com/login/x", return_prefix=""))
 
 	def test_exact_match_required_when_expected_url_configured(self):
 		"""Production pins Hotspot Login URL in settings — only that exact URL
@@ -164,6 +149,13 @@ class TestNormalizeMac(IntegrationTestCase):
 			self.assertEqual(normalize_mac(raw), "3E:37:08:80:94:3C", raw)
 
 	def test_rejects_wrong_length_and_junk(self):
-		for raw in (None, "", "3E:37:08:80:94", "3E:37:08:80:94:3C:00", "zz:37:08:80:94:3c",
-			"3E:37:08:80:94:3C<script>", "3E%3A37%3A08%3A80%3A94%3A3C"):
+		for raw in (
+			None,
+			"",
+			"3E:37:08:80:94",
+			"3E:37:08:80:94:3C:00",
+			"zz:37:08:80:94:3c",
+			"3E:37:08:80:94:3C<script>",
+			"3E%3A37%3A08%3A80%3A94%3A3C",
+		):
 			self.assertIsNone(normalize_mac(raw), raw)

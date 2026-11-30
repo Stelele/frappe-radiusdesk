@@ -68,9 +68,7 @@ class TestEmbedContext(IntegrationTestCase):
 	def test_configured_hotspot_login_url_pins_exact_match(self):
 		"""With Hotspot Login URL set in settings, only that exact URL passes —
 		any other private-IP linklogin is dropped (LAN redirect guard)."""
-		frappe.db.set_single_value(
-			"Radius Desk Settings", "hotspot_login_url", "http://192.168.88.1/login"
-		)
+		frappe.db.set_single_value("Radius Desk Settings", "hotspot_login_url", "http://192.168.88.1/login")
 		self.addCleanup(frappe.db.set_single_value, "Radius Desk Settings", "hotspot_login_url", None)
 
 		frappe.local.form_dict = frappe._dict(
@@ -95,15 +93,13 @@ class TestEmbedContext(IntegrationTestCase):
 		"""Captive-portal return leg: a droplet login URL (with query) passes
 		as linklogin so the portal can redirect #rd-voucher= back to it."""
 		droplet_url = (
-			"https://radius.giftmugweni.com/login/njeremoto/index.html"
-			"?nasid=njeremoto-cafe-01&type=mikrotik"
+			"https://radius.giftmugweni.com/login/njeremoto/index.html?nasid=njeremoto-cafe-01&type=mikrotik"
 		)
 		frappe.local.form_dict = frappe._dict({"embed": "1", "linklogin": droplet_url})
 		context = self._get_context()
 		self.assertEqual(context.linklogin, droplet_url)
 		parsed = json.loads(context.embed_json)
 		self.assertEqual(parsed["linklogin"], droplet_url)
-
 
 	def test_embed_mode_passes_normalized_mac(self):
 		frappe.local.form_dict = frappe._dict(

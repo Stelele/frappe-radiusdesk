@@ -61,6 +61,4 @@ def _ensure_pos_invoice_mode():
 	"""
 	if not frappe.db.exists("POS Settings", "POS Settings"):
 		return
-	frappe.db.set_single_value(
-		"POS Settings", "invoice_type", "POS Invoice", update_modified=False
-	)
+	frappe.db.set_single_value("POS Settings", "invoice_type", "POS Invoice", update_modified=False)
