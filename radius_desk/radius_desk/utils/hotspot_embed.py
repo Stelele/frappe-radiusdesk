@@ -147,11 +147,14 @@ def portal_origin() -> str | None:
 	)
 	try:
 		parts = urlsplit(prefix.strip())
+		port = parts.port
 	except ValueError:
+		return None  # unparseable URL or non-numeric port
+	if parts.scheme != "https" or not parts.hostname:
 		return None
-	if parts.scheme != "https" or not parts.netloc:
-		return None
-	return f"{parts.scheme}://{parts.netloc}"
+	# Rebuild from hostname + port so userinfo (user:pass@) in a misconfigured
+	# prefix can never end up in the CORS origin.
+	return f"https://{parts.hostname}" + (f":{port}" if port and port != 443 else "")
 
 
 def ensure_rate_limit(identifier: str, limit: int, window_seconds: int) -> None:
