@@ -321,7 +321,9 @@ def get_voucher_plans():
 		order_by="sort_order asc",
 	)
 	for plan in plans:
-		price, currency = get_voucher_price(plan["item"], company=_get_settings().default_company, fallback_currency=plan["currency"])
+		price, currency = get_voucher_price(
+			plan["item"], company=_get_settings().default_company, fallback_currency=plan["currency"]
+		)
 		plan["price"] = price
 		if currency:
 			plan["currency"] = currency

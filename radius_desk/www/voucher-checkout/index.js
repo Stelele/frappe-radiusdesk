@@ -67,7 +67,8 @@ frappe.ready(() => {
 		if (window.RD_EMBED.linklogin) {
 			set_status(__("Connecting you to the internet..."));
 			setTimeout(function () {
-				window.location.href = window.RD_EMBED.linklogin + "#rd-voucher=" + encodeURIComponent(code);
+				window.location.href =
+					window.RD_EMBED.linklogin + "#rd-voucher=" + encodeURIComponent(code);
 			}, 1500);
 		}
 	}
@@ -163,9 +164,9 @@ frappe.ready(() => {
 				if (xhr && xhr.status === 429) {
 					set_status(
 						__(
-							"Too many payment attempts for this number. Please wait about 10 minutes and try again.",
+							"Too many payment attempts for this number. Please wait about 10 minutes and try again."
 						),
-						true,
+						true
 					);
 				} else {
 					set_status(__("Payment could not be initiated. Please try again."), true);
@@ -178,8 +179,7 @@ frappe.ready(() => {
 		poll_count += 1;
 		frappe
 			.call({
-				method:
-					"radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.confirm_voucher_web_checkout",
+				method: "radius_desk.radius_desk.doctype.voucher_sale.voucher_sale.confirm_voucher_web_checkout",
 				args: { checkout_token: checkout_token },
 			})
 			.then((r) => {
@@ -190,9 +190,9 @@ frappe.ready(() => {
 					$modalClose.show();
 					set_status(
 						__(
-							"Payment is still being processed. If approved on your phone, please ask the cafe staff to check your purchase.",
+							"Payment is still being processed. If approved on your phone, please ask the cafe staff to check your purchase."
 						),
-						true,
+						true
 					);
 					return;
 				}
@@ -217,9 +217,9 @@ frappe.ready(() => {
 					$modalClose.show();
 					set_status(
 						__(
-							"Payment received, but the voucher could not be created. Please contact support.",
+							"Payment received, but the voucher could not be created. Please contact support."
 						),
-						true,
+						true
 					);
 				}
 			})
@@ -233,9 +233,9 @@ frappe.ready(() => {
 	function set_status(text, is_error) {
 		$statusPanel.show();
 		$statusPanel.html(
-			`<div class="alert ${is_error ? "alert-danger" : "alert-info"} mb-2">${frappe.utils.escape_html(
-				text,
-			)}</div>`,
+			`<div class="alert ${
+				is_error ? "alert-danger" : "alert-info"
+			} mb-2">${frappe.utils.escape_html(text)}</div>`
 		);
 	}
 });

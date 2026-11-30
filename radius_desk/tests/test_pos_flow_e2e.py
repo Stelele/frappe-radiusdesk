@@ -268,9 +268,7 @@ class TestPOSVoucherFlowE2E(AccountsTestMixin, IntegrationTestCase):
 		self.assertEqual(sale.status, "Completed")
 		self.assertEqual(sale.voucher_code, "E2E-VCH-1")
 		self.assertEqual(sale.voucher_id, "77")
-		self.assertEqual(
-			frappe.db.get_value("Integration Request", "PES-E2E-R1", "status"), "Completed"
-		)
+		self.assertEqual(frappe.db.get_value("Integration Request", "PES-E2E-R1", "status"), "Completed")
 
 		# 4. Voucher stamped on the draft invoice before submission.
 		inv.reload()
@@ -298,9 +296,7 @@ class TestPOSVoucherFlowE2E(AccountsTestMixin, IntegrationTestCase):
 
 		with self._pesepay_gateway_stub(["PES-E2E-D1"]):
 			vs.initiate_voucher_payment(sale_name, "0777777777", "EcoCash")
-		self.assertEqual(
-			frappe.db.get_value("Voucher Sale", sale_name, "status"), "Payment Pending"
-		)
+		self.assertEqual(frappe.db.get_value("Voucher Sale", sale_name, "status"), "Payment Pending")
 
 		# Gateway declines; the client resets the sale for another attempt.
 		reset = vs.reset_voucher_sale(sale_name)
