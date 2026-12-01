@@ -464,7 +464,9 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 			else:
 				# Unlisted sales are live vouchers with time left.
 				live = {"status": "used", "perc_time_used": 10, "perc_data_used": None}
-				mock_conn.return_value.get_voucher_usage.side_effect = lambda name: (usage or {}).get(name, live)
+				mock_conn.return_value.get_voucher_usage.side_effect = lambda name: (usage or {}).get(
+					name, live
+				)
 			original_user = frappe.session.user
 			frappe.set_user("Guest")
 			try:
