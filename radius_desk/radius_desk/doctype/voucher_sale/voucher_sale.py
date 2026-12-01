@@ -6,7 +6,7 @@ import uuid
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import add_days, cint, flt, now_datetime
+from frappe.utils import cint, flt
 from pesepay.templates.pages.pesepay_checkout import make_seamless_payment
 
 from radius_desk.radius_desk.utils.hotspot_embed import ensure_rate_limit, normalize_mac, portal_origin
@@ -758,10 +758,10 @@ def create_web_checkout(plan, phone_number, payment_method, client_mac=None):
 	}
 
 
-# Welcome back: how far back to look for a device's purchase. Matches the
-# longest plan (5 GB / 5 days from first login). Phones auto-login straight
-# after buying, so first login ~= purchase time.
-WELCOME_BACK_DAYS = 5
+# Welcome back: how many of a device's newest purchases to check with
+# RadiusDesk. There is no age cut-off: a voucher is offered for as long as it
+# has time or data left, and each check is one RadiusDesk call.
+WELCOME_BACK_SALES_TO_CHECK = 10
 WELCOME_BACK_MAC_LIMIT = 20
 WELCOME_BACK_MAC_WINDOW_SECONDS = 600
 _EXHAUSTED_VOUCHER_STATUSES = ("depleted", "expired")
@@ -769,7 +769,8 @@ _EXHAUSTED_VOUCHER_STATUSES = ("depleted", "expired")
 
 def _voucher_exhausted(usage: dict | None) -> bool:
 	if not usage:
-		return False
+		# RadiusDesk has no such voucher (deleted there): it can't log in.
+		return True
 	if (usage.get("status") or "").lower() in _EXHAUSTED_VOUCHER_STATUSES:
 		return True
 	return cint(usage.get("perc_time_used")) >= 100 or cint(usage.get("perc_data_used")) >= 100
@@ -785,10 +786,12 @@ def get_welcome_back_voucher(mac):
 	login page again (left and came back, idle timeout), the page asks here by
 	the device MAC and offers the code with a Connect button.
 
-	Rules: Completed Web sales from this MAC in the last WELCOME_BACK_DAYS,
-	newest first, skipping any voucher RadiusDesk reports as depleted, expired
-	or 100% used. If RadiusDesk can't be asked, the newest sale is returned
-	anyway; the worst case is a RADIUS reject message on Connect.
+	Rules: the newest WELCOME_BACK_SALES_TO_CHECK Completed Web sales from this
+	MAC, however old, newest first, skipping any voucher RadiusDesk reports as
+	depleted, expired, 100% used or missing. So a voucher is offered for as
+	long as it has time (or, on data plans, data) left. If RadiusDesk can't be
+	asked, the newest sale is returned anyway; the worst case is a RADIUS
+	reject message on Connect.
 
 	Called cross-origin by the RadiusDesk login page on the droplet, so CORS is
 	allowed for that one origin (Radius Desk Settings > Hotspot Portal Return
@@ -817,11 +820,10 @@ def get_welcome_back_voucher(mac):
 			"sale_source": "Web",
 			"status": "Completed",
 			"voucher_code": ["is", "set"],
-			"creation": [">=", add_days(now_datetime(), -WELCOME_BACK_DAYS)],
 		},
 		fields=["name", "voucher_code", "plan"],
 		order_by="creation desc",
-		limit=5,
+		limit=WELCOME_BACK_SALES_TO_CHECK,
 	)
 	if not sales:
 		return {"found": False}

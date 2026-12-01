@@ -462,7 +462,11 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 			if usage_error:
 				mock_conn.return_value.get_voucher_usage.side_effect = usage_error
 			else:
-				mock_conn.return_value.get_voucher_usage.side_effect = lambda name: (usage or {}).get(name)
+				# Unlisted sales are live vouchers with time left.
+				live = {"status": "used", "perc_time_used": 10, "perc_data_used": None}
+				mock_conn.return_value.get_voucher_usage.side_effect = lambda name: (usage or {}).get(
+					name, live
+				)
 			original_user = frappe.session.user
 			frappe.set_user("Guest")
 			try:
@@ -506,9 +510,26 @@ class TestVoucherSale(AccountsTestMixin, IntegrationTestCase):
 			)
 			self.assertEqual(res, {"found": False}, status)
 
-	def test_welcome_back_ignores_old_unpaid_and_pos_sales(self):
+	def test_welcome_back_offers_an_old_voucher_while_it_has_time_or_data_left(self):
 		mac = self._random_mac()
-		self._make_completed_web_sale(mac, "TOO-OLD", days_ago=vs.WELCOME_BACK_DAYS + 1)
+		self._make_completed_web_sale(mac, "MONTH-OLD", days_ago=30)
+		self.assertEqual(self._welcome_back(mac)["voucher_code"], "MONTH-OLD")
+
+	def test_welcome_back_finds_a_live_voucher_behind_used_up_ones(self):
+		mac = self._random_mac()
+		self._make_completed_web_sale(mac, "LIVE-OLD", days_ago=9)
+		newer = [self._make_completed_web_sale(mac, f"DONE-{i}", days_ago=8 - i) for i in range(6)]
+
+		res = self._welcome_back(mac, usage={s.name: {"status": "depleted"} for s in newer})
+		self.assertEqual(res["voucher_code"], "LIVE-OLD")
+
+	def test_welcome_back_skips_vouchers_missing_from_radiusdesk(self):
+		mac = self._random_mac()
+		sale = self._make_completed_web_sale(mac, "DELETED-IN-RD")
+		self.assertEqual(self._welcome_back(mac, usage={sale.name: None}), {"found": False})
+
+	def test_welcome_back_ignores_unpaid_and_pos_sales(self):
+		mac = self._random_mac()
 		self._make_completed_web_sale(mac, "", status="Payment Pending")
 		self._make_completed_web_sale(mac, "FAILED-1", status="Fulfillment Failed")
 		self._make_completed_web_sale(mac, "POS-1", source="POS")
