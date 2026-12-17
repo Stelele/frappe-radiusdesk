@@ -116,13 +116,13 @@ The app creates a system user `radius-desk-system@example.com` with role `Radius
 1. Public page: `/voucher-checkout/` — customer selects a plan, enters phone number, chooses payment method.
 2. `create_web_checkout` creates a `Voucher Sale` in `Draft` status, initiates PesaPay payment, and returns a `checkout_token`.
 3. The page polls `confirm_voucher_web_checkout` with the `checkout_token` every 3s — the endpoint checks PesaPay via the sale's stored `poll_url` and confirms + fulfills on SUCCESS.
-4. The PesaPay webhook (`on_payment_authorized`) is the fallback for confirming/fulfilling paid checkouts; the 5-minute scheduler only retries stale `Fulfillment Failed` sales via `fulfill_voucher_sale`. `reconcile_pending_sales` (also every 5 minutes) settles `Payment Pending` sales whose payment is over.
+4. The PesaPay webhook (`on_payment_authorized`) is the fallback for confirming/fulfilling paid checkouts; the 5-minute scheduler only retries stale `Fulfillment Failed` and interrupted `Voucher Created` sales via `fulfill_voucher_sale`. `reconcile_pending_sales` (also every 5 minutes) settles `Payment Pending` sales whose payment is over.
 5. The voucher code appears in the result panel and is delivered to the hotspot login page via URL fragment (`#rd-voucher=<code>`).
 
 #### 3. Admin / Retry Flow
 
-- **Stale "Fulfillment Failed" sales**: The every-5-minute cron scheduler (`0/5 * * * *` in `hooks.py`) runs `retry_fulfillment_failed_sales` for sales that have been failed for >15 minutes. On success, the voucher code is adopted (if already created on RadiusDesk) or a new voucher is created.
-- **Stuck "Payment Pending" sales**: `reconcile_pending_sales` (`utils/payment_reconcile.py`, every 5 minutes) reads the Integration Request of sales pending for >10 minutes. Unpaid ones become `Payment Failed` with the reason in **Payment Error**. Amount mismatches, and payments that succeeded without a voucher, are emailed to System Managers.
+- **Stale "Fulfillment Failed" sales**: The every-5-minute cron scheduler (`0/5 * * * *` in `hooks.py`) runs `retry_fulfillment_failed_sales` for sales that have been failed for >15 minutes, and for sales left at `Voucher Created` that long (cut off before the invoice). On success, the voucher code is adopted (if already created on RadiusDesk) or a new voucher is created.
+- **Stuck "Payment Pending" sales**: `reconcile_pending_sales` (`utils/payment_reconcile.py`, every 5 minutes) reads the Integration Request of sales pending for >10 minutes. Unpaid ones become `Payment Failed` with the reason in **Payment Error**. Amount mismatches, and paid sales that were never completed, are emailed to System Managers.
 - **Manual retry**: `retry_voucher_sale` resumes a `Fulfillment Failed` or `Voucher Created` sale.
 - **Reset declined payment**: `reset_voucher_sale` returns a `Payment Pending` sale to `Draft` for another gateway attempt.
 

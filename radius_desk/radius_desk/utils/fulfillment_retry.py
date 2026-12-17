@@ -9,11 +9,15 @@ from frappe.utils import add_to_date, now_datetime
 NOTIFY_AFTER_MINUTES = 15
 NOTIFY_THROTTLE_SECONDS = 1800
 BATCH_LIMIT = 20
+# Voucher Created is normally passed through in seconds; a stale one was cut off
+# before its invoice.
+RETRY_STATUSES = ("Fulfillment Failed", "Voucher Created")
 
 
 def retry_fulfillment_failed_sales():
 	"""Scheduled safety net: re-run fulfillment for stale Fulfillment Failed
-	sales (money was taken, voucher missing) and email System Managers about
+	sales (money was taken, voucher missing) and stale Voucher Created ones
+	(interrupted before the invoice), and email System Managers about
 	anything still failing. Individual failures never abort the batch."""
 	from radius_desk.radius_desk.doctype.voucher_sale.voucher_sale import (
 		VoucherSaleBusyError,
@@ -26,7 +30,7 @@ def retry_fulfillment_failed_sales():
 	cutoff = add_to_date(now_datetime(), minutes=-NOTIFY_AFTER_MINUTES)
 	names = frappe.get_all(
 		"Voucher Sale",
-		filters={"status": "Fulfillment Failed", "modified": ["<", cutoff]},
+		filters={"status": ["in", RETRY_STATUSES], "modified": ["<", cutoff]},
 		pluck="name",
 		limit=BATCH_LIMIT,
 		order_by="modified asc",
@@ -38,7 +42,7 @@ def retry_fulfillment_failed_sales():
 			# Lock before the first write: a guest poll or the webhook may be
 			# fulfilling this sale right now (raises VoucherSaleBusyError).
 			sale = _lock_sale(frappe.get_doc("Voucher Sale", name))
-			if sale.status != "Fulfillment Failed":
+			if sale.status not in RETRY_STATUSES:
 				frappe.db.rollback()
 				continue  # fixed by another request since the batch was selected
 			sale.db_set("status", "Payment Confirmed", update_modified=True)

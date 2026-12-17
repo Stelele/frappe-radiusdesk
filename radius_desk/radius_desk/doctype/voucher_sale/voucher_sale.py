@@ -43,6 +43,9 @@ class VoucherSale(Document):
 		self.db_set({"status": "Payment Confirmed", "payment_error": ""}, update_modified=True)
 		try:
 			fulfill_voucher_sale(self.name)
+		except VoucherSaleBusyError:
+			# Another request took over once the voucher was saved; it finishes the sale.
+			frappe.logger("radius_desk").info("Voucher Sale %s taken over mid-fulfillment", self.name)
 		except Exception:
 			frappe.log_error(frappe.get_traceback(), "RadiusDesk fulfillment via payment hook")
 
@@ -74,9 +77,10 @@ def _lock_sale(sale: "VoucherSale") -> "VoucherSale":
 	  and a web worker; on Frappe Cloud that pile-up exhausted connections (1040)
 	  and the daily request-time quota. The loser backs off, and the guest page
 	  just polls again.
-	- The lock only lasts until the next COMMIT, so nothing between here and the
-	  final write may commit (ensure_system_user used to, mid-fulfillment; that
-	  is what released the lock in production).
+	- The lock only lasts until the next COMMIT, so anything that commits before
+	  the final write must lock and check again, as fulfill_voucher_sale does
+	  after saving the voucher (ensure_system_user used to commit
+	  mid-fulfillment without that; it released the lock in production).
 	- A plain re-read returns this transaction's old REPEATABLE READ snapshot;
 	  the locking read returns the latest committed row. With
 	  innodb_snapshot_isolation=ON (MariaDB 11.6+), a row changed since the
@@ -911,6 +915,17 @@ def confirm_voucher_web_checkout(checkout_token):
 		return {"status": "Completed", **_fulfillment_result(sale)}
 	if sale.status == "Payment Failed":
 		return {"status": "Payment Failed"}
+	if sale.status == "Voucher Created":
+		# Paid, and the voucher is saved, but the request that made it was cut off
+		# before the invoice. Finish it now rather than leave the customer waiting
+		# for the retry job.
+		try:
+			return {"status": "Completed", **fulfill_voucher_sale(sale.name)}
+		except VoucherSaleBusyError:
+			frappe.db.rollback()  # not cut off after all: still being fulfilled
+		except Exception:
+			frappe.log_error(frappe.get_traceback(), "RadiusDesk web checkout resume")
+		return {"status": frappe.db.get_value("Voucher Sale", sale_name, "status")}
 	if sale.status not in ("Payment Pending", "Payment Confirmed"):
 		return {"status": sale.status}
 
@@ -1032,6 +1047,14 @@ def fulfill_voucher_sale(sale_name):
 		sale.db_set("voucher_code", result["name"], update_modified=True)
 		sale.db_set("voucher_id", result["id"], update_modified=True)
 		sale.db_set("status", "Voucher Created", update_modified=True)
+		# RadiusDesk can't be rolled back, so save the voucher before the invoice
+		# step: if this request is cut off there, the sale still has its code and
+		# resumes from here. The commit releases the sale lock, so take it again;
+		# whoever gets it creates the one invoice.
+		frappe.db.commit()  # nosemgrep: frappe-manual-commit -- keep the voucher whatever happens next
+		_lock_sale(sale)
+		if sale.status == "Completed":
+			return _fulfillment_result(sale)
 
 	# Invoice step (runs for both fresh and resumed sales): stamp an already
 	# linked invoice, otherwise create one. This must not be gated behind the

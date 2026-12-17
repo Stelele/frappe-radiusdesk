@@ -8,8 +8,15 @@ from erpnext.stock.doctype.item.test_item import create_item
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_to_date, now_datetime
 
+from radius_desk.radius_desk.doctype.voucher_sale.voucher_sale import (
+	_lock_sale,
+	confirm_voucher_web_checkout,
+	fulfill_voucher_sale,
+)
 from radius_desk.radius_desk.utils import fulfillment_retry as fr_retry
 from radius_desk.tests.settings_guard import guard_shared_configuration
+
+VS = "radius_desk.radius_desk.doctype.voucher_sale.voucher_sale"
 
 
 class TestFulfillmentRetry(AccountsTestMixin, IntegrationTestCase):
@@ -144,6 +151,70 @@ class TestFulfillmentRetry(AccountsTestMixin, IntegrationTestCase):
 		sale = frappe.get_doc("Voucher Sale", name)
 		self.assertEqual(sale.status, "Completed")
 		self.assertEqual(sale.voucher_code, "RETRY-OK")
+
+	def _interrupt_after_voucher(self):
+		"""A sale whose request died between creating the voucher and the invoice."""
+
+		class Killed(BaseException):
+			pass
+
+		name = self._make_failed_sale()
+		with (
+			patch(f"{VS}._get_connector") as conn,
+			patch(f"{VS}._create_pos_invoice", side_effect=Killed),
+		):
+			conn.return_value.find_voucher_by_extra_value.return_value = None
+			conn.return_value.create_voucher.return_value = {"id": 78, "name": "CUT-OFF"}
+			with self.assertRaises(Killed):
+				fulfill_voucher_sale(name)
+		frappe.db.rollback()  # what the database does when the worker dies
+		return name
+
+	def test_interrupted_sale_keeps_its_voucher_and_is_completed(self):
+		name = self._interrupt_after_voucher()
+		sale = frappe.get_doc("Voucher Sale", name)
+		self.assertEqual((sale.status, sale.voucher_code), ("Voucher Created", "CUT-OFF"))
+
+		frappe.db.set_value("Voucher Sale", name, "modified", "2000-01-01 00:00:00", update_modified=False)
+		frappe.db.commit()
+		with patch.object(fr_retry, "BATCH_LIMIT", 1), patch(f"{VS}._get_connector") as conn:
+			fr_retry.retry_fulfillment_failed_sales()
+		conn.return_value.create_voucher.assert_not_called()
+		sale.reload()
+		self.assertEqual((sale.status, sale.voucher_code), ("Completed", "CUT-OFF"))
+		self.assertTrue(sale.invoice_name)
+
+	def test_checkout_page_completes_an_interrupted_sale(self):
+		name = self._interrupt_after_voucher()
+		token = frappe.generate_hash(length=16)
+		frappe.db.set_value("Voucher Sale", name, "checkout_token", token)
+		with patch(f"{VS}._get_connector") as conn:
+			result = confirm_voucher_web_checkout(token)
+		conn.return_value.create_voucher.assert_not_called()
+		self.assertEqual((result["status"], result["voucher_code"]), ("Completed", "CUT-OFF"))
+
+	def test_sale_finished_by_another_request_gets_no_second_invoice(self):
+		"""Saving the voucher releases the lock; if another request completes the
+		sale before it is taken again, this one must stop."""
+		name = self._make_failed_sale()
+		real_lock, calls = _lock_sale, []
+
+		def lock(sale):
+			calls.append(1)
+			if len(calls) == 2:
+				frappe.db.set_value("Voucher Sale", name, "status", "Completed")
+			return real_lock(sale)
+
+		with (
+			patch(f"{VS}._get_connector") as conn,
+			patch(f"{VS}._lock_sale", side_effect=lock),
+			patch(f"{VS}._create_pos_invoice") as invoice,
+		):
+			conn.return_value.find_voucher_by_extra_value.return_value = None
+			conn.return_value.create_voucher.return_value = {"id": 79, "name": "RACED"}
+			result = fulfill_voucher_sale(name)
+		invoice.assert_not_called()
+		self.assertEqual(result["voucher_code"], "RACED")
 
 	def test_still_failing_sale_notifies_operator_throttled(self):
 		name = self._make_failed_sale()
