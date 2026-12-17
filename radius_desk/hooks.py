@@ -161,8 +161,12 @@ doc_events = {
 scheduler_events = {
 	"daily": ["radius_desk.radius_desk.utils.pos_infra.ensure_daily_pos_opening_entry"],
 	"cron": {
-		# every 5 minutes: retry paid-but-unfulfilled voucher sales
-		"0/5 * * * *": ["radius_desk.radius_desk.utils.fulfillment_retry.retry_fulfillment_failed_sales"],
+		# every 5 minutes: retry paid-but-unfulfilled voucher sales, and settle
+		# pending sales whose payment is over
+		"0/5 * * * *": [
+			"radius_desk.radius_desk.utils.fulfillment_retry.retry_fulfillment_failed_sales",
+			"radius_desk.radius_desk.utils.payment_reconcile.reconcile_pending_sales",
+		],
 	},
 }
 

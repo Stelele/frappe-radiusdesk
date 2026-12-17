@@ -72,7 +72,7 @@ The page repeatedly calls `get_voucher_sale_status` with the checkout token. Pos
 | `Payment Confirmed` | Payment confirmed by gateway |
 | `Voucher Created` | RadiusDesk voucher created; invoice stamping still pending (retryable via `retry_voucher_sale`; `fulfill_voucher_sale` promotes it to `Completed`) |
 | `Completed` | Voucher created, invoice stamped |
-| `Payment Failed` | Gateway declined |
+| `Payment Failed` | Payment not completed (declined, cancelled, timed out, ...); see **Payment Error** on the sale |
 | `Fulfillment Failed` | Payment received but voucher could not be created |
 
 ### Step 6: Receive the Voucher Code
