@@ -19,6 +19,7 @@
 		"merchant_reference",
 		"pesepay_reference_number",
 		"poll_url",
+		"payment_error",
 		"section_break_voucher",
 		"status",
 		"voucher_code",
@@ -98,6 +99,13 @@
 			"label": "Poll URL"
 		},
 		{
+			"description": "Why the payment wasn't completed, as reported by Pesepay.",
+			"fieldname": "payment_error",
+			"fieldtype": "Small Text",
+			"label": "Payment Error",
+			"read_only": 1
+		},
+		{
 			"fieldname": "section_break_voucher",
 			"fieldtype": "Section Break",
 			"label": "Voucher"
@@ -163,7 +171,7 @@
 	"grid_page_length": 50,
 	"index_web_pages_for_search": 1,
 	"links": [],
-	"modified": "2026-11-30 12:00:00.000000",
+	"modified": "2026-12-17 12:00:00.000000",
 	"modified_by": "Administrator",
 	"module": "Radius Desk",
 	"name": "Voucher Sale",

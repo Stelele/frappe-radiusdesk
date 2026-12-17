@@ -7,6 +7,7 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt
+from pesepay.overrides.invoice import TERMINAL_NOT_PAID_STATUSES
 from pesepay.templates.pages.pesepay_checkout import make_seamless_payment
 
 from radius_desk.radius_desk.utils.hotspot_embed import ensure_rate_limit, normalize_mac, portal_origin
@@ -39,7 +40,7 @@ class VoucherSale(Document):
 			return
 		if self.status in SUCCESS_STATUSES:
 			return
-		self.db_set("status", "Payment Confirmed", update_modified=True)
+		self.db_set({"status": "Payment Confirmed", "payment_error": ""}, update_modified=True)
 		try:
 			fulfill_voucher_sale(self.name)
 		except Exception:
@@ -98,6 +99,24 @@ def _lock_sale(sale: "VoucherSale") -> "VoucherSale":
 		raise frappe.DoesNotExistError(_("Voucher Sale {0} no longer exists.").format(sale.name))
 	sale.update(fresh)
 	return sale
+
+
+def not_paid_reason(result: dict) -> str:
+	"""Why Pesepay says a payment wasn't made, e.g. ``CANCELLED: <description>``."""
+	status = result.get("transactionStatus") or ""
+	description = str(result.get("transactionStatusDescription") or "").strip()
+	return f"{status}: {description}" if description else status
+
+
+def mark_payment_failed(sale: "VoucherSale", reason: str) -> bool:
+	"""Move a Payment Pending sale to Payment Failed, recording why. Returns
+	False if another request already moved it on; raises VoucherSaleBusyError if
+	one is working on it right now."""
+	_lock_sale(sale)
+	if sale.status != "Payment Pending":
+		return False
+	sale.db_set({"status": "Payment Failed", "payment_error": reason}, update_modified=True)
+	return True
 
 
 # ---------------------------------------------------------------------------
@@ -549,11 +568,13 @@ def reset_voucher_sale(sale_name):
 	sale.db_set("pesepay_reference_number", "", update_modified=True)
 	sale.db_set("poll_url", "", update_modified=True)
 	sale.db_set("payment_gateway", "", update_modified=True)
+	sale.db_set("payment_error", "", update_modified=True)
 	return {"ok": True}
 
 
-def _mark_integration_request_completed(merchant_reference, sale_name):
-	"""Mark this sale's Pesepay Integration Request Completed.
+def _mark_integration_request_completed(merchant_reference, sale_name, response=None):
+	"""Mark this sale's Pesepay Integration Request Completed, keeping Pesepay's
+	*response* (when the caller has one) in its ``output``.
 
 	Deliberately not pesepay's whitelisted ``mark_pesepay_payment_confirmed``:
 	that gates on *submit* permission on the referenced document, which suits
@@ -577,12 +598,13 @@ def _mark_integration_request_completed(merchant_reference, sale_name):
 	):
 		frappe.throw(_("No Pesepay payment found for Voucher Sale {0}.").format(sale_name))
 	if ir.status != "Completed":
-		frappe.db.set_value(
-			"Integration Request", merchant_reference, "status", "Completed", update_modified=True
-		)
+		values = {"status": "Completed"}
+		if response:
+			values["output"] = frappe.as_json(response)
+		frappe.db.set_value("Integration Request", merchant_reference, values, update_modified=True)
 
 
-def _confirm_voucher_payment(merchant_reference, check_permission=True):
+def _confirm_voucher_payment(merchant_reference, check_permission=True, response=None):
 	"""Shared payment-confirmation core.
 
 	`check_permission` stays True for direct API use (POS client). The guest
@@ -615,7 +637,7 @@ def _confirm_voucher_payment(merchant_reference, check_permission=True):
 	# Only fulfill when the payment is confirmed — never promote an arbitrary
 	# status or fulfill after a failed confirmation.
 	try:
-		_mark_integration_request_completed(merchant_reference, sale.name)
+		_mark_integration_request_completed(merchant_reference, sale.name, response)
 	except frappe.ValidationError:
 		# A clear validation message (e.g. the IR belongs to another sale):
 		# surface it as-is, not as a logged failure wrapped in a second message.
@@ -899,12 +921,12 @@ def confirm_voucher_web_checkout(checkout_token):
 			result = poll_payment_status(sale.poll_url, sale.payment_gateway) or {}
 			pesa_status = result.get("transactionStatus")
 			if pesa_status == "SUCCESS":
-				_confirm_voucher_payment(sale.merchant_reference, check_permission=False)
+				_confirm_voucher_payment(sale.merchant_reference, check_permission=False, response=result)
 				sale = frappe.get_doc("Voucher Sale", sale_name, ignore_permissions=True)
 				return {"status": "Completed", **_fulfillment_result(sale)}
-			if pesa_status == "FAILED":
-				sale.db_set("status", "Payment Failed", update_modified=True)
-				return {"status": "Payment Failed"}
+			if pesa_status in TERMINAL_NOT_PAID_STATUSES:
+				mark_payment_failed(sale, not_paid_reason(result))
+				return {"status": sale.status}
 		except VoucherSaleBusyError:
 			# Another request (an overlapping poll or the webhook) is fulfilling
 			# this sale. Drop our stale snapshot and report the latest state; the
