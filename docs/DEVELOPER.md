@@ -32,8 +32,8 @@ The app follows the Frappe framework layering pattern with these key layers:
 1. Customer selects plan + enters phone + payment method on `/voucher-checkout/`.
 2. `create_web_checkout` creates `Voucher Sale` (`Draft`), calls `initiate_voucher_payment`, returns `checkout_token`.
 3. Page polls `confirm_voucher_web_checkout(checkout_token)` every 3s — `poll_url` stays an internal sale field; the endpoint checks PesaPay via it and fulfills on SUCCESS.
-4. The PesaPay webhook (`on_payment_authorized`) is the payment fallback; the scheduler only retries stale `Fulfillment Failed` sales via `fulfill_voucher_sale` (`reconcile_pending_sales` settles pending sales whose payment is over).
-5. `fulfill_voucher_sale` creates the RadiusDesk voucher, stamps the invoice, promotes to `Completed`.
+4. The PesaPay webhook (`on_payment_authorized`) is the payment fallback; the scheduler only retries stale `Fulfillment Failed` and interrupted `Voucher Created` sales via `fulfill_voucher_sale` (`reconcile_pending_sales` settles pending sales whose payment is over).
+5. `fulfill_voucher_sale` creates the RadiusDesk voucher, commits it to the sale (`Voucher Created`), re-takes the sale lock, stamps the invoice, promotes to `Completed`. The early commit is there because a RadiusDesk voucher can't be rolled back; the checkout page or the scheduler resumes a sale cut off after it.
 6. Voucher code delivered via `#rd-voucher=<code>` fragment.
 
 ---
@@ -117,8 +117,8 @@ All methods are in `radius_desk.radius_desk.doctype.voucher_sale.voucher_sale`. 
 |---|---|---|
 | `doc_events` | `radius_desk.radius_desk.hooks` | Auto-create vouchers on POS Invoice / Sales Invoice submit. |
 | `scheduler_events.daily` | `radius_desk.radius_desk.hooks` | `ensure_daily_pos_opening_entry` — keep the app-managed POS opening entry fresh (only when invoice_type = POS Invoice). |
-| `scheduler_events.cron` | `radius_desk.radius_desk.hooks` | `retry_fulfillment_failed_sales` — every 5 min, re-run fulfillment for stale `Fulfillment Failed` sales. |
-| `scheduler_events.cron` | `radius_desk.radius_desk.hooks` | `reconcile_pending_sales` — every 5 min, mark unpaid `Payment Pending` sales `Payment Failed`; email operators about mismatches and paid sales with no voucher. |
+| `scheduler_events.cron` | `radius_desk.radius_desk.hooks` | `retry_fulfillment_failed_sales` — every 5 min, re-run fulfillment for stale `Fulfillment Failed` and `Voucher Created` sales. |
+| `scheduler_events.cron` | `radius_desk.radius_desk.hooks` | `reconcile_pending_sales` — every 5 min, mark unpaid `Payment Pending` sales `Payment Failed`; email operators about mismatches and paid sales that were not completed. |
 | `after_migrate` | `radius_desk.installer.after_migrate` | Idempotently sync custom fields on invoice doctypes, force POS invoice mode, ensure system user. |
 
 ---
@@ -135,7 +135,7 @@ Test suite lives in `radius_desk/tests/`. All tests extend `frappe.tests.Integra
 | `test_voucher_sale.py` | Integration tests for `Voucher Sale` CRUD and fulfillment: web flow, POS flow, idempotency, reset, payment authorized, create_web_checkout, status endpoint, confirm paths, currency validation, auto-voucher on invoice submit. |
 | `test_pos_flow_e2e.py` | End-to-end POS cashier flow: draft → sale → initiation → approval → confirmation → fulfilled → submitted Paid invoice → idempotent re-confirm. Uses real PesaPay contract stubs. |
 | `test_embed_page.py` | Embed mode rendering, hotspot URL validation, injection protection, theme stylesheet, payment method cards, checkout modal structure. |
-| `test_fulfillment_retry.py` | Scheduler logic: retry stale `Fulfillment Failed` sales, operator notification throttling, adopting existing vouchers from extra_value lookup, no-duplicate voucher on invoice failure. |
+| `test_fulfillment_retry.py` | Scheduler logic: retry stale `Fulfillment Failed` sales, operator notification throttling, adopting existing vouchers from extra_value lookup, no-duplicate voucher on invoice failure, sales interrupted between voucher and invoice. |
 | `test_payment_reconcile.py` | Pending sales: every unpaid Pesepay status, missing reasons, paid-but-unfulfilled alerts, amount mismatches. |
 | `test_hotspot_embed.py` | `validate_hotspot_url` — private-IP acceptance, public-host rejection, userinfo/injection rejection, portal return prefix matching, exact-match requirement when expected URL configured, rate limiting. |
 | `settings_guard.py` | Per-test fixture that snapshots and restores `Radius Desk Settings`, `_Test Company` currency, and `Account` account currency to prevent cross-test contamination. |

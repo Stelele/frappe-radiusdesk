@@ -38,7 +38,7 @@ def reconcile_pending_sales():
 				# catches a payment that went through after all.
 				result = _ask_pesepay(row)
 				if result.get("transactionStatus") == "SUCCESS":
-					attention.append((row.name, _("Paid, but no voucher was issued.")))
+					attention.append((row.name, _("Paid, but the sale was not completed.")))
 					continue
 				reason = _reason(result)
 			if mark_payment_failed(frappe.get_doc("Voucher Sale", row.name), reason):
@@ -53,7 +53,7 @@ def reconcile_pending_sales():
 			frappe.log_error(frappe.get_traceback(), f"radius_desk payment reconcile failed: {row.name}")
 
 	for row in _finished_requests(("Completed",)):
-		attention.append((row.name, _("Paid, but no voucher was issued.")))
+		attention.append((row.name, _("Paid, but the sale was not completed.")))
 
 	_notify_operator(attention)
 
@@ -117,12 +117,14 @@ def _notify_operator(attention: list[tuple[str, str]]) -> None:
 			recipients=recipients,
 			subject=_("RadiusDesk: voucher payments need checking"),
 			message="<p>"
-			+ _("Pesepay took, or may have taken, money for these voucher sales, but no voucher was issued:")
+			+ _(
+				"Pesepay took, or may have taken, money for these voucher sales, but they were not completed:"
+			)
 			+ "</p><ul>"
 			+ "".join(f"<li>{escape_html(name)}: {escape_html(reason)}</li>" for name, reason in attention)
 			+ "</ul><p>"
 			+ _(
-				"Check each one in Pesepay. To issue the voucher, set the sale's status to Fulfillment Failed; it is then fulfilled automatically within about 20 minutes. If the customer was already helped or refunded, set it to Payment Failed."
+				"Check each one in Pesepay. A voucher may already exist in RadiusDesk: look for the sale name in its Extra Value. To complete a sale, set its status to Fulfillment Failed; within about 20 minutes it gets its voucher, reusing one that already exists. If the customer was already helped or refunded, set it to Payment Failed."
 			)
 			+ "</p>",
 		)

@@ -70,7 +70,7 @@ The page repeatedly calls `get_voucher_sale_status` with the checkout token. Pos
 | `Draft` | Sale created, payment not yet initiated |
 | `Payment Pending` | Payment initiated, awaiting customer approval |
 | `Payment Confirmed` | Payment confirmed by gateway |
-| `Voucher Created` | RadiusDesk voucher created; invoice stamping still pending (retryable via `retry_voucher_sale`; `fulfill_voucher_sale` promotes it to `Completed`) |
+| `Voucher Created` | RadiusDesk voucher created; invoice still pending. If interrupted here, it completes automatically (or via `retry_voucher_sale`; `fulfill_voucher_sale` promotes it to `Completed`) |
 | `Completed` | Voucher created, invoice stamped |
 | `Payment Failed` | Payment not completed (declined, cancelled, timed out, ...); see **Payment Error** on the sale |
 | `Fulfillment Failed` | Payment received but voucher could not be created |
@@ -86,7 +86,7 @@ Once the status becomes `Completed`:
 ## Admin: Retry Failed Fulfillment
 
 1. Go to the **Radius Desk** menu → **Fulfillment Retry** (if available) or check the scheduler logs.
-2. The every-5-minute cron scheduler (`0/5 * * * *`) re-runs for `Voucher Sale` records with status `Fulfillment Failed` that are older than 15 minutes.
+2. The every-5-minute cron scheduler (`0/5 * * * *`) re-runs for `Voucher Sale` records with status `Fulfillment Failed` or `Voucher Created` that are older than 15 minutes.
 3. On success, the voucher code is adopted (if already created on RadiusDesk) or a new voucher is created, and the sale is promoted to `Completed`.
 4. If after 15 minutes the sale still fails, an email is sent to System Managers (throttled to once per 30 minutes).
 
